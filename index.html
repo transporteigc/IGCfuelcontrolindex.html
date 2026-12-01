@@ -2921,16 +2921,24 @@ const rfDe=d=>{if(!d)return{on:false,pct:0,fac:1};const c=calcDoc(d);return{on:!
 const retDe=(rf,v)=>(rf&&rf.on&&isNum(v))?Math.round(v*rf.fac*rf.pct/100):0;
 function datosInforme(){
  /* tanqueo -> factura: primero las asociaciones manuales (Conciliar), luego el cruce automático */
- const mapa=new Map(),sinTanq=[],docDeLinea=new Map();
+ const mapa=new Map(),sinTanq=[],docDeLinea=new Map(),anuladas=new Map(),conNC=new Set();
+ /* factura anulada por nota crédito: neto en valor ≈ 0 (o en galones si no tiene valor). No es «sin tanqueos»: se informa aparte con el detalle de la NC */
+ const anulDoc=d=>!!(d&&!d.soloNC&&d.nc.length&&(d.valor!=null?Math.abs(d.valor)<1:Math.abs(d.gal)<0.01));
+ const ncDet=d=>{const m=new Map();d.nc.forEach(n=>{const k=n.factura||'(sin número)';let x=m.get(k);if(!x){x={num:k,fecha:n.fecha||'',gal:0,val:null};m.set(k,x)}x.gal+=+n.gal||0;if(isNum(n.valor))x.val=(x.val||0)+Number(n.valor);if(n.fecha&&(!x.fecha||n.fecha<x.fecha))x.fecha=n.fecha});return[...m.values()].sort((a,b)=>(a.fecha||'')<(b.fecha||'')?-1:1)};
  docsFac().forEach(d=>d.lines.forEach(l=>docDeLinea.set(l.id,d)));
  docsFac().filter(d=>!d.soloNC).forEach(d=>{const c=calcDoc(d),rf=rfDe(d);c.T.forEach(t=>mapa.set(t.id,{k:'M|'+d.key,num:d.factura,prov:d.proveedor,fecha:d.fecha,gal:d.gal,valor:d.valor,via:'Asociación manual',rf}))});
  conciliarFac().forEach(r=>{if(r.f&&r.t&&!mapa.has(r.t.id))mapa.set(r.t.id,{k:'A|'+r.f.id,num:r.f.factura||'(sin número)',prov:r.f.proveedor||'',fecha:r.f.fecha,gal:r.f.gal,valor:r.f.valor,via:'Cruce automático',rf:rfDe(docDeLinea.get(r.f.id))});
-  if(r.f&&!r.t&&r.e==='FACTURA SIN TANQUEO')sinTanq.push({num:r.f.factura||'(sin número)',prov:r.f.proveedor||'',fecha:r.f.fecha,gal:r.f.gal,valor:r.f.valor,rf:rfDe(docDeLinea.get(r.f.id))})});
+  if(r.f&&!r.t&&r.e==='FACTURA SIN TANQUEO'){const d=docDeLinea.get(r.f.id);
+   if(d&&anulDoc(d)){anuladas.set(d.key,d);return}
+   if(d&&d.nc.length){/* factura con nota crédito parcial: una sola fila por factura, en neto */if(conNC.has(d.key))return;conNC.add(d.key);
+    sinTanq.push({num:d.factura,prov:d.proveedor,fecha:d.fecha,gal:d.gal,valor:d.valor,rf:rfDe(d),nc:ncDet(d)});return}
+   sinTanq.push({num:r.f.factura||'(sin número)',prov:r.f.proveedor||'',fecha:r.f.fecha,gal:r.f.gal,valor:r.f.valor,rf:rfDe(d)})}});
  /* facturas conciliadas manualmente que quedaron sin tanqueos (todos los asociados fueron eliminados) */
- docsFac().filter(d=>!d.soloNC&&ids0(d.head).length&&!calcDoc(d).T.length).forEach(d=>sinTanq.push({num:d.factura,prov:d.proveedor,fecha:d.fecha,gal:d.gal,valor:d.valor,rf:rfDe(d)}));
- const meses={};const M=m=>meses[m]=meses[m]||{m,tq:[],sin:[]};
+ docsFac().filter(d=>!d.soloNC&&ids0(d.head).length&&!calcDoc(d).T.length).forEach(d=>{if(anulDoc(d)){anuladas.set(d.key,d);return}sinTanq.push({num:d.factura,prov:d.proveedor,fecha:d.fecha,gal:d.gal,valor:d.valor,rf:rfDe(d),nc:d.nc.length?ncDet(d):null})});
+ const meses={};const M=m=>meses[m]=meses[m]||{m,tq:[],sin:[],anul:[]};
  S.tanqueos.forEach(t=>{const m=(t.fecha||'').slice(0,7);if(m)M(m).tq.push({t,f:mapa.get(t.id)||null})});
  sinTanq.forEach(f=>{const m=(f.fecha||'').slice(0,7);if(m)M(m).sin.push(f)});
+  anuladas.forEach(d=>{const m=(d.fecha||'').slice(0,7);if(m)M(m).anul.push({num:d.factura,prov:d.proveedor,fecha:d.fecha,gal:d.galBruto,valor:d.valorBruto,nc:ncDet(d),netoVal:d.valor,netoGal:d.gal})});
  return Object.keys(meses).sort().map(k=>meses[k])}
 async function exportInformeMensualPDF(mesSel){
  const J=window.jspdf&&window.jspdf.jsPDF;
@@ -2992,15 +3000,28 @@ async function exportInformeMensualPDF(mesSel){
    titulo('3. Facturas emitidas en el mes sin tanqueos asociados');
    let sG=0;
    const body=o.sin.sort((a,b)=>(a.fecha||'')<(b.fecha||'')?-1:1).map(f=>{const rf=retDe(f.rf,f.valor),vf=isNum(f.valor)?Math.round(f.valor):'';sG+=+f.gal||0;if(vf!==''){sV+=vf;sR+=rf}
-    return[f.num,f.prov,fd(f.fecha),+(+f.gal||0).toFixed(2),vf,vf===''?'':rf,vf===''?'':vf-rf]});
-   body.push(['TOTAL · '+o.sin.length+' factura(s)','','',+sG.toFixed(2),sV,sR,sV-sR]);
-   tabla(['N.º factura','Proveedor','Fecha factura','Galones','Valor','Retención en la fuente','Neto a pagar'],body,{3:R(),4:R(),5:R(),6:R()})}
+    return[f.num,f.prov,fd(f.fecha),+(+f.gal||0).toFixed(2),vf,vf===''?'':rf,vf===''?'':vf-rf,f.nc?f.nc.map(n=>'NC '+n.num+(n.fecha?' ('+fd(n.fecha)+')':'')+': '+(isNum(n.val)?money(n.val):'')).join(' · ')+' · valores en neto':'']});
+   body.push(['TOTAL · '+o.sin.length+' factura(s)','','',+sG.toFixed(2),sV,sR,sV-sR,'']);
+   tabla(['N.º factura','Proveedor','Fecha factura','Galones','Valor','Retención en la fuente','Neto a pagar','Nota crédito aplicada'],body,{3:R(),4:R(),5:R(),6:R()})}
+   /* facturas anuladas por nota crédito: no se cobran ni están «sin tanqueos»; se detalla la NC que las anuló */
+   let aV=0,aC=0,aN=0;
+   if(o.anul.length){
+    titulo('4. Facturas anuladas por nota crédito (emitidas en el mes): no se cobran, por eso no figuran como «sin tanqueos asociados»');
+    const rowsA=[];
+    o.anul.sort((a,b)=>(a.fecha||'')<(b.fecha||'')?-1:1).forEach(a=>{
+     if(isNum(a.valor))aV+=Math.round(a.valor);if(isNum(a.netoVal))aN+=Math.round(a.netoVal);
+     a.nc.forEach((n,i)=>{if(isNum(n.val))aC+=Math.round(n.val);const p=i===0,u=i===a.nc.length-1;
+      rowsA.push([p?a.num:'',p?a.prov:'',p?fd(a.fecha):'',(p&&isNum(a.valor))?Math.round(a.valor):'',p?+(+a.gal||0).toFixed(2):'',n.num,n.fecha?fd(n.fecha):'',n.gal?+n.gal.toFixed(2):'',isNum(n.val)?Math.round(n.val):'',(u&&isNum(a.netoVal))?Math.round(a.netoVal):''])})});
+    rowsA.push(['TOTAL · '+o.anul.length+' factura(s) anulada(s)','','',aV,'','','','',aC,aN]);
+    tabla(['N.º factura anulada','Proveedor','Fecha factura','Valor factura','Galones factura','Nota crédito N.º','Fecha nota crédito','Galones nota crédito','Valor nota crédito','Valor neto factura'],rowsA,{3:R(),4:R(),7:R(),8:R(),9:R()});
+    doc.setFont('helvetica','italic');doc.setFontSize(7);doc.setTextColor(100,112,138);doc.text('La nota crédito deja la factura en valor neto cero: no genera cobro ni se espera tanqueo asociado. Estas facturas no suman en el resumen de pago.',M,y-6);y+=8}
   /* resumen final: total a pagar al proveedor menos retenciones */
-  titulo('4. Resumen: total a pagar al proveedor menos retenciones');
+  titulo((o.anul.length?'5':'4')+'. Resumen: total a pagar al proveedor menos retenciones');
   const rs=[['Tanqueos del mes (valor de los tanqueos)',conP.length?val:'',conP.length?retT:'',conP.length?netoT:'']];
   if(G.size)rs.push(['Facturas asociadas a tanqueos del mes (total de cada factura)',fV,fR,fV-fR]);
   if(o.sin.length)rs.push(['Facturas del mes sin tanqueos asociados',sV,sR,sV-sR]);
   rs.push(['TOTAL FACTURAS DEL MES (asociadas + sin tanqueos)',fV+sV,fR+sR,(fV+sV)-(fR+sR)]);
+   if(o.anul.length)rs.push(['Informativo: facturas anuladas por nota crédito ('+o.anul.length+') · valor neto, no suman al total',aN,'',aN]);
   tabla(['Concepto','Valor','Retención en la fuente','Neto a pagar al proveedor'],rs,{1:R(),2:R(),3:R()});
   doc.setFont('helvetica','italic');doc.setFontSize(7);doc.setTextColor(100,112,138);doc.text('Una factura que cubre tanqueos de varios meses aparece completa en cada uno de esos meses.',M,y-6);y+=8
  }
