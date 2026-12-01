@@ -257,6 +257,19 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
     <div class="wrap"><table class="tbl" id="tbl-tanq-tot"></table></div>
     <p class="muted small">Los totales se actualizan con cada tanqueo que se registra, edita o borra. El valor en pesos suma galones × precio por galón de los tanqueos que tienen precio; los que no lo tienen se cuentan en galones pero no en pesos.</p>
   </div>
+  <div class="card" id="sop-card">
+    <h2>Soportes de tanqueo en PDF (por período)</h2>
+    <p class="muted small" style="margin-top:0">Descarga en <b>un solo PDF</b> todas las fotos adjuntas a los tanqueos del período elegido (comprobante de combustible y/o foto del odómetro). Cada imagen sale con los datos de su tanqueo: fecha, vehículo, conductor, odómetro, galones, N.º de tirilla, valor y factura asociada. Al final el PDF lista los tanqueos del período que <b>no tienen soporte adjunto</b> y los soportes registrados que no se pudieron leer. Para un período distinto a un mes completo use «Desde / Hasta» (tienen prioridad sobre el mes).</p>
+    <div class="grid">
+      <div><label>Mes</label><select id="sop-mes"></select></div>
+      <div><label>Desde (opcional)</label><input type="date" id="sop-d"></div>
+      <div><label>Hasta (opcional)</label><input type="date" id="sop-h"></div>
+      <div><label>Vehículo</label><select id="sop-placa"></select></div>
+      <div><label>Soportes a incluir</label><select id="sop-tipo"><option value="ambos">Comprobantes y fotos del odómetro</option><option value="comp">Solo comprobantes de combustible</option><option value="odo">Solo fotos del odómetro</option></select></div>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="sop-pdf" type="button">⬇ Descargar soportes (PDF)</button></div>
+    <div id="sop-st" class="small muted" style="margin-top:6px"></div>
+  </div>
   <div class="card">
     <h2>Registros de tanqueo</h2>
     <div class="wrap"><table class="tbl" id="tbl-tanqueos"></table></div>
@@ -3029,6 +3042,106 @@ async function exportInformeMensualPDF(mesSel){
  for(let i=1;i<=n;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(100,112,138);doc.text('IGC FUEL CONTROL · TRANSPORTE IGC S.A.S.',M,PH-16);doc.text('Página '+i+' de '+n,PW-M,PH-16,{align:'right'})}
  doc.save('IGC_informe_mensual_tanqueos_facturas_'+(mesSel||'todos')+'_'+hoyCO()+'.pdf');toast('Informe PDF generado')}
 
+/* ---------- Soportes de tanqueo (fotos adjuntas) en un PDF por período ---------- */
+const capi=x=>x?x.charAt(0).toUpperCase()+x.slice(1):x;
+function fillSop(){
+ const sm=$('#sop-mes'),sp=$('#sop-placa');if(!sm||!sp)return;
+ const cm=sm.value,cp=sp.value,tot={},con={};
+ S.tanqueos.forEach(t=>{const m=(t.fecha||'').slice(0,7);if(!m)return;tot[m]=(tot[m]||0)+1;if(nFoto(t.fotoOdo)||nFoto(t.fotoComp))con[m]=(con[m]||0)+1});
+ sm.innerHTML='<option value="">Todos los meses</option>'+Object.keys(tot).sort().reverse().map(m=>`<option value="${m}">${esc(capi(mesTxt(m)))} · ${tot[m]} tanqueo${tot[m]>1?'s':''}, ${con[m]||0} con soporte</option>`).join('');
+ if([...sm.options].some(o=>o.value===cm))sm.value=cm;
+ sp.innerHTML='<option value="">Todos los vehículos</option>'+[...new Set(S.tanqueos.map(t=>t.placa).filter(Boolean))].sort().map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+ if([...sp.options].some(o=>o.value===cp))sp.value=cp}
+/* carga la imagen, obtiene su tamaño y la entrega como JPEG (jsPDF no lee WebP) */
+const sopImg=u=>new Promise(res=>{const im=new Image();
+ im.onload=()=>{const w=im.naturalWidth,h=im.naturalHeight;if(!w||!h)return res(null);
+  if(/^data:image\/jpe?g/i.test(u))return res({u,w,h});
+  try{const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(im,0,0);res({u:c.toDataURL('image/jpeg',.85),w,h})}catch(e){res(null)}};
+ im.onerror=()=>res(null);im.src=u});
+let sopBusy=false;
+async function exportSoportesPDF(){
+ const J=window.jspdf&&window.jspdf.jsPDF;
+ if(!J)return toast('Exportar a PDF requiere conexión a internet (librería jsPDF)');
+ if(sopBusy)return;
+ const mes=$('#sop-mes').value,d1=$('#sop-d').value,d2=$('#sop-h').value,placa=$('#sop-placa').value,tipo=$('#sop-tipo').value;
+ if(d1&&d2&&d1>d2)return toast('La fecha «Desde» no puede ser posterior a «Hasta»');
+ const rango=!!(d1||d2);
+ const rs=S.tanqueos.filter(t=>{const f=t.fecha||'';if(!f)return false;
+  if(rango){if(d1&&f<d1)return false;if(d2&&f>d2)return false}else if(mes&&f.slice(0,7)!==mes)return false;
+  return !placa||t.placa===placa}).sort((a,b)=>dtT(a)-dtT(b));
+ if(!rs.length)return toast('No hay tanqueos en el período seleccionado');
+ const TIP={comp:{campo:'fotoComp',eti:'Comprobante de combustible',pl:'comprobantes de combustible'},odo:{campo:'fotoOdo',eti:'Foto del odómetro',pl:'fotos del odómetro'}};
+ const tipos=tipo==='ambos'?['comp','odo']:[tipo];
+ const per=rango?(d1&&d2?'Del '+fd(d1)+' al '+fd(d2):d1?'Desde el '+fd(d1):'Hasta el '+fd(d2)):(mes?capi(mesTxt(mes)):'Todos los meses');
+ const jobs=[];rs.forEach(t=>tipos.forEach(tp=>{const n=nFoto(t[TIP[tp].campo]);for(let i=0;i<n;i++)jobs.push({t,tp,i,n})}));
+ if(!jobs.length)return toast('Ningún tanqueo del período tiene soportes adjuntos del tipo elegido');
+ const st=$('#sop-st'),btn=$('#sop-pdf'),say=m=>{st.textContent=m};
+ sopBusy=true;btn.disabled=true;fotoErr='';
+ try{
+  const doc=new J({orientation:'portrait',unit:'pt',format:'a4'});
+  /* 1) leer las fotos (navegador o Google Drive), de a 3 en paralelo */
+  let hechos=0,idx=0;
+  const worker=async()=>{while(idx<jobs.length){const j=jobs[idx++];let r=null;
+   try{const u=await fGetAny(fk(j.t.id,j.tp,j.i));if(u){r=await sopImg(u);if(r){try{doc.getImageProperties(r.u)}catch(e){r=null}}}}catch(e){r=null}
+   j.img=r;hechos++;say('Leyendo soportes… '+hechos+' de '+jobs.length)}};
+  await Promise.all([worker(),worker(),worker()]);
+  say('Armando el PDF…');
+  /* 2) armar el PDF */
+  const fmap=new Map();try{datosInforme().forEach(o=>o.tq.forEach(x=>{if(x.f)fmap.set(x.t.id,x.f.num)}))}catch(e){}
+  const PW=doc.internal.pageSize.getWidth(),PH=doc.internal.pageSize.getHeight(),M=32,CW=PW-2*M,GAP=14,CWc=(CW-GAP)/2,MAXH=300,LIM=PH-36,stamp=fCarga(ahoraCO());
+  let y=M;
+  const pag=()=>{doc.addPage();y=M};
+  const encab=()=>{try{doc.addImage(LOGO,'PNG',M,y-4,80,29.6)}catch(e){}
+   doc.setFont('helvetica','bold');doc.setFontSize(13);doc.setTextColor(0,46,66);doc.text('IGC FUEL CONTROL · Soportes de tanqueo',M+92,y+10);
+   doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(100,112,138);doc.text('TRANSPORTE IGC S.A.S. · Generado el '+stamp,M+92,y+24);y+=46};
+  const tabla=(head,body,cs)=>{doc.autoTable({head:[head.map(pdfTxt)],body:body.map(r=>r.map(pdfTxt)),startY:y,margin:{left:M,right:M,top:M,bottom:36},theme:'grid',
+   styles:{fontSize:7.5,cellPadding:2.5,overflow:'linebreak',lineColor:[221,227,236],lineWidth:.4,textColor:[28,36,48]},
+   headStyles:{fillColor:[0,46,66],textColor:255,fontStyle:'bold',halign:'center'},alternateRowStyles:{fillColor:[244,246,249]},columnStyles:cs||{}});
+   y=doc.lastAutoTable.finalY+14};
+  const titulo=t=>{if(y>LIM-70)pag();doc.setFont('helvetica','bold');doc.setFontSize(10);doc.setTextColor(28,36,48);doc.text(pdfTxt(t),M,y+8);y+=14};
+  const porT=new Map();jobs.forEach(j=>{let a=porT.get(j.t.id);if(!a){a={t:j.t,ok:[]};porT.set(j.t.id,a)}if(j.img)a.ok.push(j)});
+  const sinSop=rs.filter(t=>!porT.has(t.id)),faltan=jobs.filter(j=>!j.img),imgsOk=jobs.length-faltan.length;
+  encab();
+  doc.setFont('helvetica','bold');doc.setFontSize(10);doc.setTextColor(28,36,48);doc.text(pdfTxt('Período: '+per),M,y);y+=13;
+  doc.setFont('helvetica','normal');doc.setFontSize(8.5);doc.setTextColor(60,70,90);
+  doc.text(pdfTxt('Vehículo: '+(placa||'Todos')+'  ·  Soportes incluidos: '+tipos.map(k=>TIP[k].pl).join(' y ')),M,y);y+=12;
+  tabla(['Concepto','Cantidad'],[['Tanqueos registrados en el período',rs.length],['Tanqueos con soporte adjunto',rs.length-sinSop.length],['Tanqueos sin soporte adjunto',sinSop.length],['Imágenes incluidas en este PDF',imgsOk],['Imágenes registradas pero no disponibles',faltan.length],['Galones tanqueados en el período',fmt(rs.reduce((a,t)=>a+(+t.gal||0),0),2)]],{1:{halign:'right',cellWidth:90}});
+  for(const a of porT.values()){
+   if(!a.ok.length)continue;const t=a.t;
+   const l2=pdfTxt('Odómetro: '+fmt(t.odo)+' km  ·  Galones: '+fmtG(t.gal)+(t.full?' (full)':'')+'  ·  N.º tirilla: '+(t.tirilla||'—')+'  ·  Precio/gal: '+(isNum(t.precio)?money(t.precio):'—')+'  ·  Valor: '+(isNum(t.precio)?money(t.gal*t.precio):'—')+'  ·  Factura asociada: '+(fmap.get(t.id)||'sin factura asociada'));
+   doc.setFont('helvetica','normal');doc.setFontSize(7.5);
+   const L2=doc.splitTextToSize(l2,CW-12),hH=14+L2.length*9+6;
+   const drawHdr=cont=>{doc.setFillColor(232,236,242);doc.rect(M,y,CW,hH,'F');
+    doc.setFont('helvetica','bold');doc.setFontSize(9.5);doc.setTextColor(0,46,66);
+    doc.text(pdfTxt(fd(t.fecha)+' '+(t.hora||'')+'  ·  '+t.placa+'  ·  '+(t.conductor||'')+(cont?'  (continuación)':'')),M+6,y+12);
+    doc.setFont('helvetica','normal');doc.setFontSize(7.5);doc.setTextColor(60,70,90);doc.text(L2,M+6,y+23);y+=hH+6};
+   const ims=a.ok.map(j=>{const sc=Math.min(CWc/j.img.w,MAXH/j.img.h);return{j,w:j.img.w*sc,h:j.img.h*sc}});
+   const rowsH=[];for(let i=0;i<ims.length;i+=2)rowsH.push(Math.max(ims[i].h,ims[i+1]?ims[i+1].h:0)+13);
+   if(y+hH+6+rowsH[0]>LIM)pag();
+   drawHdr(false);
+   for(let r=0,i=0;i<ims.length;i+=2,r++){
+    if(r>0&&y+rowsH[r]>LIM){pag();drawHdr(true)}
+    [ims[i],ims[i+1]].forEach((m,c)=>{if(!m)return;const x=M+c*(CWc+GAP);
+     doc.setFont('helvetica','normal');doc.setFontSize(7.5);doc.setTextColor(100,112,138);
+     doc.text(pdfTxt(TIP[m.j.tp].eti+' '+(m.j.i+1)+'/'+m.j.n),x,y+8);
+     try{doc.addImage(m.j.img.u,'JPEG',x,y+12,m.w,m.h)}catch(e){doc.text('(imagen no legible)',x,y+30)}});
+    y+=rowsH[r]+8}
+   y+=8}
+  if(sinSop.length){titulo('Tanqueos del período sin soporte adjunto ('+sinSop.length+')');
+   tabla(['Fecha','Hora','Vehículo','Conductor','Odómetro (km)','Galones','N.º tirilla','Factura asociada'],sinSop.map(t=>[fd(t.fecha),t.hora||'',t.placa,t.conductor||'',fmt(t.odo),fmtG(t.gal),t.tirilla||'',fmap.get(t.id)||'—']),{4:{halign:'right'},5:{halign:'right'}})}
+  if(faltan.length){titulo('Soportes registrados que no se pudieron leer ('+faltan.length+')');
+   tabla(['Fecha / hora','Vehículo','N.º tirilla','Soporte'],faltan.map(j=>[fd(j.t.fecha)+' '+(j.t.hora||''),j.t.placa,j.t.tirilla||'',TIP[j.tp].eti+' '+(j.i+1)+'/'+j.n]));
+   doc.setFont('helvetica','italic');doc.setFontSize(7.5);doc.setTextColor(100,112,138);
+   doc.text(doc.splitTextToSize(pdfTxt('Estas fotos están registradas pero no se encontraron en Google Drive ni en este navegador'+(fotoErr?' ('+fotoErr+')':'')+'. Ábralo desde el equipo donde se cargaron y use «Fotos: revisar y subir a Drive» en Configuración.'),CW),M,y-6)}
+  const n=doc.getNumberOfPages();
+  for(let i=1;i<=n;i++){doc.setPage(i);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(100,112,138);doc.text('IGC FUEL CONTROL · TRANSPORTE IGC S.A.S. · Soportes de tanqueo',M,PH-16);doc.text('Página '+i+' de '+n,PW-M,PH-16,{align:'right'})}
+  const slug=rango?(d1||'inicio')+'_a_'+(d2||'fin'):(mes||'todos');
+  doc.save('IGC_soportes_tanqueos_'+slug+(placa?'_'+placa:'')+'_'+hoyCO()+'.pdf');
+  toast('PDF de soportes generado');
+  say('Listo: '+imgsOk+' imagen(es) incluida(s)'+(faltan.length?' · '+faltan.length+' no disponible(s)':'')+(sinSop.length?' · '+sinSop.length+' tanqueo(s) sin soporte':'')+'.')
+ }catch(e){toast('No se pudo generar el PDF de soportes: '+(e.message||e));say('')}
+ finally{sopBusy=false;btn.disabled=false}}
+
 function renderCloudCfg(){$('#cl-url').value=CL.url||'';$('#cl-tok').value=CL.token||'';$('#c-tpre').value=S.config.tolPreop;$('#c-tfp').value=S.config.tolFacPct;$('#c-tfd').value=S.config.tolFacDias;$('#c-tfv').value=S.config.tolFacValor;$('#c-rfp').value=S.config.rfPct}
 function initExtra(){
  const unlock=()=>{document.body.classList.remove('locked');if(cnxOrigen){toast('Conexión con Google Sheets configurada automáticamente ('+(cnxOrigen==='enlace'?'enlace de conexión':'archivo')+')');cnxOrigen=''}pull()};
@@ -3041,7 +3154,7 @@ function initExtra(){
  $$('[data-xl]').forEach(b=>b.onclick=()=>exportXLSX(b.dataset.xl));
  $('#xl-todo').onclick=()=>exportXLSX('todo');
  $$('[data-pdf]').forEach(b=>b.onclick=()=>exportPDF(b.dataset.pdf));$('#pdf-todo').onclick=()=>exportPDF('todo');
- $('#im-pdf').onclick=()=>exportInformeMensualPDF($('#im-mes').value);$('#fd-mes').onchange=renderDocs;$('#pc-mes').onchange=renderPreComp;$('#pc-placa').onchange=renderPreComp;
+ $('#im-pdf').onclick=()=>exportInformeMensualPDF($('#im-mes').value);$('#sop-pdf').onclick=exportSoportesPDF;$('#fd-mes').onchange=renderDocs;$('#pc-mes').onchange=renderPreComp;$('#pc-placa').onchange=renderPreComp;
  $('#f-pre').onsubmit=guardarPre;$('#pr-imp').onclick=()=>$('#pr-file').click();$('#pr-file').onchange=e=>{const f=e.target.files[0];if(f)impPre(f);e.target.value=''};
  $('#fa-btn').onclick=()=>$('#fa-file').click();$('#fa-file').onchange=e=>{if(e.target.files.length)cargarFacturas([...e.target.files]);e.target.value=''};
  $('#fa-nc-btn').onclick=()=>$('#fa-nc-file').click();$('#fa-nc-file').onchange=e=>{if(e.target.files.length)cargarFacturas([...e.target.files],true);e.target.value=''};
@@ -3462,7 +3575,7 @@ function satPdfWire(){$('#sp-btn').onclick=()=>$('#sp-file').click();$('#sp-file
 /* ===================== Arranque ===================== */
 function goTab(t){$$('#nav button').forEach(x=>x.classList.toggle('on',x.dataset.tab===t));$$('section').forEach(s=>s.classList.toggle('on',s.id==='tab-'+t));if(t==='gerencial')renderGerencial();if(t==='config'&&typeof satCfgLoad==='function')satCfgLoad()}
 function renderAll(){
-  renderResumen();renderTanqueos();renderViajes();renderSatrack();renderRendDiario();renderNivelComb();renderConfig();renderPre();renderPreComp();renderFacturas();renderCloudCfg();
+  renderResumen();renderTanqueos();renderViajes();renderSatrack();renderRendDiario();renderNivelComb();renderConfig();renderPre();renderPreComp();renderFacturas();fillSop();renderCloudCfg();
   const g=$('#g-mes');if(g&&!g.options.length)fillMeses();
   if($('#tab-gerencial').classList.contains('on'))renderGerencial();
 }
