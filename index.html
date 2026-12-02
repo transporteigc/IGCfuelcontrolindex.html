@@ -820,7 +820,28 @@ function detAnTq(r){const d=detDia(r.placa,r.fecha);if(!d)return null;
 /* Validación por hora de los dos tanqueos de un período (para Conciliación) */
 const detPorque=q=>{const w=[];if(q.odoSatA==null)w.push(detDia(q.placa,q.A.fecha)?'la hora del tanqueo inicial queda fuera de lo cubierto por el reporte':'falta el detalle de recorrido del '+fd(q.A.fecha));if(q.odoSatB==null)w.push(detDia(q.placa,q.B.fecha)?'la hora del tanqueo final queda fuera de lo cubierto por el reporte':'falta el detalle de recorrido del '+fd(q.B.fecha));return w.join('; ')};
 const detTxtPost=(a,quien)=>!a||a.sinCob?null:(a.sigue?'Después del tanqueo '+quien+' siguió operando '+fmt(a.despues,0)+' km en '+a.nPost+' viaje'+(a.nPost===1?'':'s')+' (último movimiento '+detHM(a.ultimo)+')':'Sin movimiento relevante después del tanqueo '+quien);
+
+/* Período con detalle solo en un extremo: los km recorridos después del tanqueo inicial (o hasta el tanqueo final) salen con la hora exacta del detalle,
+ * los días intermedios del detalle (si existe) o del informe diario; el día del tanqueo del informe diario ya no se cuenta completo. */
+function detMixto(p,placa,A,B,sr){
+ p.kmMix=null;p.mixInfo=null;
+ const aOk=p.odoSatA!=null,bOk=p.odoSatB!=null;
+ if((!aOk&&!bOk)||A.fecha===B.fecha)return;
+ const dA=detDia(placa,A.fecha),dB=detDia(placa,B.fecha),porDia={};
+ sr.forEach(x=>{const k=dIso(x.t0);porDia[k]=(porDia[k]||0)+(x.km||0)});
+ const kA=aOk?dA.odoFin-p.odoSatA:(porDia[A.fecha]||0),kB=bOk?p.odoSatB-dB.odoIni:(porDia[B.fecha]||0);
+ let medio=0;const falt=[];
+ for(let d=addDias(A.fecha,1);d<B.fecha;d=addDias(d,1)){const dd=detDia(placa,d);if(dd)medio+=dd.odoFin-dd.odoIni;else if(porDia[d]!=null)medio+=porDia[d];else falt.push(d)}
+ p.mixInfo={aOk,bOk,kA,kB,medio,falt};
+ if(falt.length)return;
+ p.kmMix=kA+kB+medio;p.kmSatInf=p.kmSat;p.kmSat=p.kmMix;
+ p.fuenteSat='Mixto: '+(aOk?'detalle por hora tras el tanqueo inicial':'informe diario del día inicial')+' + '+(bOk?'detalle por hora hasta el tanqueo final':'informe diario del día final')+(medio?' + días intermedios':'')}
 function detCelda(q){
+ const m=q.mixInfo;
+ if(q.kmDet==null&&m){
+  const ln=[];if(m.aOk)ln.push('Tras el tanqueo inicial recorrió '+fmt(m.kA,0)+' km ese día: se suman a este período');if(m.bOk)ln.push('Hasta el tanqueo final recorrió '+fmt(m.kB,0)+' km ese día');
+  if(q.kmMix!=null)return chip('warn','MIXTO')+ln.map(x=>'<div class="small muted">'+esc(x)+'</div>').join('')+'<div class="small muted">'+esc('Pendiente: '+detPorque(q))+'</div>';
+  return chip('na','SIN DETALLE')+ln.map(x=>'<div class="small muted">'+esc(x)+'</div>').join('')+'<div class="small muted">'+esc('Sin km de los días: '+m.falt.map(fd).join(', ')+'. Cargue su detalle de recorrido para completar el período')+'</div>'}
  if(q.kmDet==null)return chip('na','SIN DETALLE')+'<div class="small muted">'+esc(detPorque(q)||'Sin reporte')+'</div>';
  const a=detAnTq(q.A),b=detAnTq(q.B),tb=detTxtPost(b,'final'),ta=a&&!a.sinCob&&a.sigue?'Tras el tanqueo inicial recorrió '+fmt(a.despues,0)+' km ese día (incluidos en este período)':null;
  return chip('ok','HORA EXACTA')+(ta?'<div class="small muted">'+esc(ta)+'</div>':'')+(tb?'<div class="small muted">'+esc(tb)+(b.sigue?': esos km pasan al próximo período':'')+'</div>':'')}
@@ -837,7 +858,11 @@ function detTqHTML(q){
   const tb=detTxtPost(b,'final');
   if(a&&!a.sinCob&&a.sigue)h+=`<p class="msg">Después del tanqueo inicial el vehículo recorrió ${fmt(a.despues,0)} km ese mismo día en ${a.nPost} viaje${a.nPost===1?'':'s'}: esos km <b>sí</b> corresponden a este período.</p>`;
   if(tb)h+=`<p class="msg">${esc(tb)}${b.sigue?': esos km <b>no</b> se cargan a este período, pertenecen al siguiente.':'.'}</p>`;
- }else h+=`<p class="msg">${chip('na','DETALLE INCOMPLETO')} ${esc(detPorque(q))}. Mientras tanto, el kilometraje de Satrack sale ${q.kmSat!=null?'del informe diario o ingreso manual':'sin dato'}.</p>`;
+ }else if(q.kmMix!=null){const m=q.mixInfo;
+  h+=`<p class="msg">${chip('warn','CÁLCULO MIXTO')} Km Satrack = ${m.aOk?'km recorridos después del tanqueo inicial ese día con hora exacta ('+fmt(m.kA,0)+' km)':'día del tanqueo inicial según informe diario ('+fmt(m.kA,0)+' km)'}${m.medio?' + días intermedios ('+fmt(m.medio,0)+' km)':''} + ${m.bOk?'km hasta el tanqueo final con hora exacta ('+fmt(m.kB,0)+' km)':'día del tanqueo final según informe diario ('+fmt(m.kB,0)+' km)'} = <b>${fmt(q.kmMix,0)} km</b>.${q.kmSatInf!=null?' El informe diario solo habría dado '+fmt(q.kmSatInf,0)+' km.':''} Para cerrarlo a la hora exacta falta: ${esc(detPorque(q))}.</p>`;
+  if(a&&!a.sinCob&&a.sigue)h+=`<p class="msg">Después del tanqueo inicial el vehículo recorrió ${fmt(a.despues,0)} km ese mismo día en ${a.nPost} viaje${a.nPost===1?'':'s'}: esos km <b>sí</b> se suman a este período.</p>`;
+ }else if(q.mixInfo)h+=`<p class="msg">${chip('na','DETALLE INCOMPLETO')} Sin km de los días ${esc(q.mixInfo.falt.map(fd).join(', '))}. ${q.mixInfo.aOk?'Después del tanqueo inicial ya se detectaron '+fmt(q.mixInfo.kA,0)+' km ese día; se sumarán a este período cuando se cargue el detalle de los días faltantes. ':''}${esc(detPorque(q))}.</p>`;
+ else h+=`<p class="msg">${chip('na','DETALLE INCOMPLETO')} ${esc(detPorque(q))}. Mientras tanto, el kilometraje de Satrack sale ${q.kmSat!=null?'del informe diario o ingreso manual':'sin dato'}.</p>`;
  return h}
 function renderDet(){
  const el=$('#tbl-det');if(!el)return;
@@ -863,9 +888,9 @@ function renderDet(){
  /* por período entre tanqueos full */
  const P=todosPeriodos().filter(q=>okP(q.placa)&&okM(q.B.fecha)&&(detDia(q.placa,q.A.fecha)||detDia(q.placa,q.B.fecha))).sort((a,b)=>dtT(a.B)-dtT(b.B));
  $('#tbl-det-per').innerHTML=P.length?`<tr><th>Vehículo</th><th>Período (tanqueo full → tanqueo full)</th><th class="n">Galones</th><th class="n">Km odómetro conductor</th><th class="n">Km Satrack informe diario</th><th class="n">Km Satrack detalle (hora exacta)</th><th class="n">Detalle vs odómetro</th><th class="n">Consumo real (gal/km)</th><th class="n">Desv. vs estándar</th><th>Cobertura del detalle</th></tr>`+
-  P.map(q=>{const kd=q.kmDet,kI=kd!=null?q.kmSatInf:q.kmSat,cons=kd>0?q.gal/kd:null,dev=cons!=null?(cons-q.veh.std)/q.veh.std*100:null,dif=kd!=null&&q.kmOdo>0?(kd-q.kmOdo)/q.kmOdo*100:null;
+  P.map(q=>{const kd=q.kmDet,ke=kd!=null?kd:q.kmMix,kI=ke!=null?q.kmSatInf:q.kmSat,cons=ke>0?q.gal/ke:null,dev=cons!=null?(cons-q.veh.std)/q.veh.std*100:null,dif=ke!=null&&q.kmOdo>0?(ke-q.kmOdo)/q.kmOdo*100:null;
    const why=[];if(q.odoSatA==null)why.push(detDia(q.placa,q.A.fecha)?'hora del tanqueo inicial fuera de cobertura':'falta el reporte del '+fd(q.A.fecha));if(q.odoSatB==null)why.push(detDia(q.placa,q.B.fecha)?'hora del tanqueo final fuera de cobertura':'falta el reporte del '+fd(q.B.fecha));
-   return `<tr><td><b>${esc(q.placa)}</b></td><td>${fd(q.A.fecha)} ${esc(q.A.hora||'')} → ${fd(q.B.fecha)} ${esc(q.B.hora||'')}</td><td class="n">${fmt(q.gal,1)}</td><td class="n">${fmt(q.kmOdo)}</td><td class="n">${kI==null?'—':fmt(kI,0)}</td><td class="n">${kd==null?'—':'<b>'+fmt(kd,0)+'</b>'}</td><td class="n">${sg(dif)}</td><td class="n">${cons==null?'—':'<b>'+fmt(cons,3)+'</b>'}<div class="small muted">estándar ${fmt(q.veh.std,3)}</div></td><td class="n">${dev==null?'—':chip(Math.abs(dev)<=S.config.tolConsumo?'ok':'warn',sg(dev))}</td><td>${kd!=null?chip('ok','COMPLETA'):chip('na','INCOMPLETA')}${why.length?'<div class="small muted">'+esc(why.join('; '))+'</div>':''}</td></tr>`}).join('')
+   return `<tr><td><b>${esc(q.placa)}</b></td><td>${fd(q.A.fecha)} ${esc(q.A.hora||'')} → ${fd(q.B.fecha)} ${esc(q.B.hora||'')}</td><td class="n">${fmt(q.gal,1)}</td><td class="n">${fmt(q.kmOdo)}</td><td class="n">${kI==null?'—':fmt(kI,0)}</td><td class="n">${kd==null?(q.kmMix==null?'—':'<b>'+fmt(q.kmMix,0)+'</b><div class="small muted">mixto</div>'):'<b>'+fmt(kd,0)+'</b>'}</td><td class="n">${sg(dif)}</td><td class="n">${cons==null?'—':'<b>'+fmt(cons,3)+'</b>'}<div class="small muted">estándar ${fmt(q.veh.std,3)}</div></td><td class="n">${dev==null?'—':chip(Math.abs(dev)<=S.config.tolConsumo?'ok':'warn',sg(dev))}</td><td>${kd!=null?chip('ok','COMPLETA'):q.kmMix!=null?chip('warn','MIXTO'):chip('na','INCOMPLETA')}${why.length?'<div class="small muted">'+esc(why.join('; '))+'</div>':''}</td></tr>`}).join('')
   :'<tr><td class="muted">Ningún período entre tanqueos full tiene aún reporte de detalle en alguno de sus dos extremos.</td></tr>'}
 
 function analizarPlaca(placa){
@@ -896,6 +921,7 @@ function analizarPlaca(placa){
     /* Detalle de recorrido: km exactos entre las horas de los dos tanqueos (odómetro Satrack acumulado) */
     p.odoSatA=odoDet(placa,A);p.odoSatB=odoDet(placa,B);p.kmDet=null;p.kmSatInf=null;
     if(p.odoSatA!=null&&p.odoSatB!=null&&p.odoSatB>=p.odoSatA){p.kmDet=p.odoSatB-p.odoSatA;p.kmSatInf=p.kmSat;p.kmSat=p.kmDet;p.fuenteSat='Detalle de recorrido (hora exacta del tanqueo)'}
+    else detMixto(p,placa,A,B,sr);
     const d=p.kmSat==null?null:dpair(p.kmOdo,p.kmSat);
     p.difAbs=d?d.abs:null;p.difSign=d?d.sign:null;p.difPct=d&&p.kmOdo>0?d.pct:null;
     p.gal=seg.reduce((s,r)=>s+(r.gal||0),0);
