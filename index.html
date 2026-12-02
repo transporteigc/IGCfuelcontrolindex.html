@@ -450,6 +450,24 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
     <div id="sat-live-status" style="margin-top:10px"></div>
     <div id="sat-live-results" style="margin-top:12px"></div>
   </div>
+  <div class="card" id="det-card">
+    <h2>Detalle de recorrido por hora (Satrack): validar tanqueos y consumo real</h2>
+    <p class="muted small" style="margin-top:0">Suba el reporte <b>«Detalle de recorrido»</b> de Satrack (Excel con una fila por evento: fecha y hora GPS, estado, odómetro). Como el odómetro es acumulado, el aplicativo calcula los <b>km exactos entre la hora de un tanqueo y la del siguiente</b> y reemplaza, en esos períodos, el cálculo por informe diario (que repartía el día completo por su punto medio). También le dice, por cada tanqueo, <b>cuántos km y cuántos viajes hizo el vehículo después de tanquear ese mismo día</b>. Para un período basta el reporte del día de cada uno de los dos tanqueos; cada día/vehículo se guarda una sola vez (si vuelve a subirlo se actualiza). Las horas de los tanqueos deben estar en hora de Colombia, igual que Satrack.</p>
+    <div class="row"><button class="btn" type="button" id="det-btn">Subir detalle de recorrido (Excel)</button><input type="file" id="det-file" accept=".xlsx,.xls,.csv,.txt" multiple hidden></div>
+    <div class="grid" style="margin-top:10px">
+      <div><label>Vehículo</label><select id="det-placa"></select></div>
+      <div><label>Mes</label><select id="det-mes"></select></div>
+      <div><label>Una parada menor a (min) no separa un viaje</label><input type="number" id="det-par" min="0" step="1"></div>
+      <div><label>Km mínimos para decir que «siguió operando»</label><input type="number" id="det-kmp" min="0" step="1"></div>
+    </div>
+    <h3 style="margin:14px 0 6px">Días cargados</h3>
+    <div class="wrap"><table class="tbl" id="tbl-det"></table></div>
+    <h3 style="margin:14px 0 6px">¿Qué hizo el vehículo después de cada tanqueo?</h3>
+    <div class="wrap"><table class="tbl" id="tbl-det-tq"></table></div>
+    <h3 style="margin:14px 0 6px">Consumo real por período entre tanqueos full</h3>
+    <div class="wrap"><table class="tbl" id="tbl-det-per"></table></div>
+    <p class="muted small">Consumo real = galones tanqueados en el período ÷ km Satrack entre las horas exactas de los dos tanqueos full. Si el período no tiene cobertura completa se sigue usando el informe diario de Satrack. El odómetro de Satrack puede diferir del tablero del vehículo por un desfase constante; por eso se comparan diferencias entre dos horas, no lecturas absolutas.</p>
+  </div>
   <div class="card" id="sat-pdf-card">
     <h2>Estadísticas de Satrack por intervalo entre tanqueos (PDF)</h2>
     <p class="muted small" style="margin-top:0">Adjunte los PDF de estadísticas que entrega Satrack, <b>uno por día</b> (informe diario) o para el intervalo entre dos tanqueos. Al cargarlo, el sistema lee solo el vehículo, el día y el <b>ralentí</b> y lo guarda en el día correspondiente (si el PDF trae una tabla con varios días, guarda cada día). El sistema intenta leer del PDF el vehículo, las fechas y las <b>horas de ralentí</b>; usted confirma o corrige antes de guardar. Del PDF <b>solo se toma el ralentí</b>: los km recorridos salen del informe Excel (o de la API) y no se modifican. El PDF queda adjunto en «Informes cargados».</p>
@@ -690,7 +708,7 @@ const BASES={odo:'Odómetro',sat:'Satrack',ruta:'Rutas estándar'};
 
 /* ===================== Estado ===================== */
 const LS='igc_km_modulo_v1';
-const defaults=()=>({config:{tolPct:10,critFactor:2,fuente:'comparativo',saltoFactor:4,saltoMin:2,tolConsumo:10,tolSobre:80,tolGalDif:3,tolRepeticion:10,baseKm:'odo',tolPreop:12,tolFacPct:2,tolFacDias:1,tolFacValor:5,rfPct:0.1},vehiculos:[],conductores:[],rutas:[],tanqueos:[],viajes:[],satrack:[],satLotes:[],facturas:[],preop:[]});
+const defaults=()=>({config:{tolPct:10,critFactor:2,fuente:'comparativo',saltoFactor:4,saltoMin:2,tolConsumo:10,tolSobre:80,tolGalDif:3,tolRepeticion:10,baseKm:'odo',tolPreop:12,tolFacPct:2,tolFacDias:1,tolFacValor:5,rfPct:0.1,satParadaMin:10,satKmPost:5},vehiculos:[],conductores:[],rutas:[],tanqueos:[],viajes:[],satrack:[],satLotes:[],facturas:[],preop:[]});
 function normState(o){
   const d=defaults(),s={config:Object.assign(d.config,(o&&o.config)||{})};
   ['vehiculos','conductores','rutas','tanqueos','viajes','satrack','satLotes','facturas','preop'].forEach(k=>s[k]=Array.isArray(o&&o[k])?o[k]:[]);
@@ -729,6 +747,104 @@ const kmViaje=v=>(v.kmRuta||0)*nV(v);
 const rutaKey=v=>v.rutaId||('m:'+norm(v.ruta));
 const satMid=s=>(s.t0+s.t1)/2;
 
+
+/* ===================== Detalle de recorrido de Satrack (eventos con hora) =====================
+ * Cada día de cada vehículo queda en una fila de S.satLotes (det:1): se guarda en el navegador y se sincroniza con Sheets como el resto.
+ * El odómetro de Satrack es acumulado: km entre dos tanqueos = odómetro a la hora del tanqueo B − odómetro a la hora del tanqueo A. */
+/* núcleo del detalle de recorrido (se copia tal cual al aplicativo) */
+const detSec=h=>{const m=/^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(String(h||'').trim());return m?(+m[1])*3600+(+m[2])*60+(+(m[3]||0)):null};
+const detFecha=v=>{if(typeof v==='number'&&v>20000){const d=new Date(Math.round((v-25569)*864e5));return d.toISOString().slice(0,10)}
+ const m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(String(v||'').trim());if(m)return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
+ const n=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||'').trim());return n?n[0]:null};
+function detParse(rows,normf){
+ const nf=normf||(s=>String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim());
+ let hi=rows.findIndex(r=>{const h=r.map(nf);return h.includes('fecha gps')&&h.includes('hora gps')&&h.some(x=>x.startsWith('odometro'))});
+ if(hi<0)return null;
+ const h=rows[hi].map(nf),ix=n=>h.findIndex(x=>x===n),iv=ix('vehiculo'),ie=ix('estado'),ifc=ix('fecha gps'),ih=ix('hora gps'),io=h.findIndex(x=>x.startsWith('odometro')),isp=h.findIndex(x=>x.startsWith('velocidad'));
+ const D={};let ev=0,mal=0;
+ rows.slice(hi+1).forEach(r=>{
+  const m=/\b([A-Z]{3}\d{3})\b/.exec(String(r[iv]||'').toUpperCase()),f=detFecha(r[ifc]),s=detSec(r[ih]),o=parseFloat(String(r[io]).replace(',','.'));
+  if(!m||!f||s==null||!isFinite(o)){if(r.some(x=>x!==''))mal++;return}
+  (D[m[1]+'|'+f]=D[m[1]+'|'+f]||[]).push({s,o,e:nf(r[ie]),v:+r[isp]||0});ev++});
+ const out=[];
+ Object.keys(D).forEach(k=>{const [placa,fecha]=k.split('|'),E=D[k];
+  E.sort((a,b)=>a.s-b.s||a.o-b.o);
+  /* odómetro nunca baja: se descartan lecturas atrasadas */
+  let mx=-1;const L=E.filter(x=>{if(x.o<mx-0.5)return false;mx=Math.max(mx,x.o);return true});
+  const cl=x=>x.e==='movimiento'?'M':(x.e==='apagado'?'A':'R'),seg=[];
+  L.forEach(x=>{const c=cl(x),u=seg[seg.length-1];if(!u||u[0]!==c)seg.push([c,x.s,x.s,x.o,x.o]);else{u[2]=x.s;u[4]=x.o}});
+  /* paradas de menos de 3 min entre dos tramos en movimiento (semáforos) se cuentan como movimiento */
+  for(let i=1;i<seg.length-1;i++)if(seg[i][0]!=='M'&&seg[i-1][0]==='M'&&seg[i+1][0]==='M'&&seg[i+1][1]-seg[i][1]<180)seg[i][0]='M';
+  const p=[];seg.forEach(g=>{const u=p[p.length-1];if(!u||u[0]!==g[0])p.push([g[0],g[1],g[3]])});
+  const a=L[L.length-1];p.push(['E',a.s,a.o]);
+  out.push({placa,fecha,p,n:L.length,ini:L[0].s,fin:a.s,odoIni:L[0].o,odoFin:a.o,desc:E.length-L.length})});
+ return{dias:out,eventos:ev,omitidas:mal}}
+const _dc=new WeakMap();
+/* tramos [clase,inicio,fin,odo ini,odo fin]; cada tramo termina donde empieza el siguiente */
+function detSegs(d){let g=_dc.get(d);if(!g){const p=d.p;g=[];for(let i=0;i<p.length-1;i++)g.push([p[i][0],p[i][1],p[i+1][1],p[i][2],p[i+1][2]]);_dc.set(d,g)}return g}
+/* odómetro Satrack a una hora (segundos del día); interpola dentro del tramo */
+function detOdoEn(d,s){if(!d||!d.p||d.p.length<2)return null;
+ if(s<=d.ini)return{o:d.odoIni,fuera:d.ini-s};if(s>=d.fin)return{o:d.odoFin,fuera:s-d.fin};
+ for(const g of detSegs(d)){if(s>=g[1]&&s<=g[2]){const w=g[2]-g[1];return{o:w>0?g[3]+(g[4]-g[3])*(s-g[1])/w:g[3],fuera:0}}}
+ return{o:d.odoFin,fuera:0}}
+/* viajes del día: tramos en movimiento; las paradas menores a «parMin» minutos no separan un viaje */
+function detViajes(d,parMin){const V=[];
+ detSegs(d).forEach(g=>{if(g[0]!=='M'||g[4]-g[3]<=0&&g[2]-g[1]<60)return;const u=V[V.length-1];
+  if(u&&g[1]-u.s1<parMin*60){u.s1=g[2];u.o1=g[4]}else V.push({s0:g[1],s1:g[2],o0:g[3],o1:g[4]})});
+ return V.map(v=>({...v,km:v.o1-v.o0})).filter(v=>v.km>=1||v.s1-v.s0>=300)}
+
+let detVer=0,_dmA=null,_dmL=-1,_dmV=-1,_dm=new Map();
+const detDia=(placa,dia)=>{if(_dmA!==S.satLotes||_dmL!==S.satLotes.length||_dmV!==detVer){_dm=new Map();S.satLotes.forEach(l=>{if(l.det&&l.p)_dm.set(l.placa+'|'+l.dia,l)});_dmA=S.satLotes;_dmL=S.satLotes.length;_dmV=detVer}return _dm.get(placa+'|'+dia)||null};
+const detHM=x=>x==null?'—':pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/60));
+/* odómetro Satrack a la hora de un tanqueo (null si no hay reporte de ese día o la hora queda a más de 30 min de lo cubierto) */
+function odoDet(placa,r){const d=detDia(placa,r.fecha);if(!d)return null;const x=detOdoEn(d,detSec(r.hora||'00:00')||0);return x&&x.fuera<=1800?x.o:null}
+function detLeerWb(wb){for(const n of wb.SheetNames){const R=detParse(XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:''}),norm);if(R)return R}return null}
+function detGuardar(R,nombre){let nu=0,re=0,om=0;
+ R.dias.forEach(x=>{const id='det|'+x.placa+'|'+x.fecha,i=S.satLotes.findIndex(l=>l.id===id),row={id,det:1,archivo:nombre,fecha:ahoraCO(),placa:x.placa,dia:x.fecha,p:x.p,n:x.n,ini:x.ini,fin:x.fin,odoIni:x.odoIni,odoFin:x.odoFin};
+  if(i>=0){const o=S.satLotes[i];if((o.fin-o.ini)>(x.fin-x.ini)){om++;return}S.satLotes[i]=row;re++}else{S.satLotes.push(row);nu++}});
+ detVer++;save();renderAll();
+ toast('Detalle de recorrido: '+nu+' día(s) nuevo(s)'+(re?', '+re+' actualizado(s)':'')+(om?', '+om+' omitido(s) por ya tener un reporte más completo':'')+' · '+fmt(R.eventos)+' eventos leídos')}
+function detImportar(files){if(typeof XLSX==='undefined')return toast('Leer Excel requiere conexión a internet (librería XLSX)');
+ [...files].forEach(f=>{const rd=new FileReader(),ext=f.name.split('.').pop().toLowerCase();
+  const fin=R=>R?detGuardar(R,f.name):toast('«'+f.name+'» no es un Detalle de recorrido de Satrack (faltan las columnas Fecha GPS, Hora GPS y Odómetro)');
+  if(ext==='csv'||ext==='txt'){rd.onload=()=>fin(detParse(parseCSV(rd.result),norm));rd.readAsText(f,'UTF-8')}
+  else{rd.onload=()=>{try{fin(detLeerWb(XLSX.read(rd.result,{type:'array'})))}catch(e){toast('No se pudo leer «'+f.name+'»')}};rd.readAsArrayBuffer(f)}})}
+/* ¿qué hizo el vehículo después de un tanqueo? */
+function detAnTq(r){const d=detDia(r.placa,r.fecha);if(!d)return null;
+ const s=detSec(r.hora||'00:00')||0,x=detOdoEn(d,s);
+ if(!x||x.fuera>1800)return{d,sinCob:true};
+ const V=detViajes(d,S.config.satParadaMin||10),post=[];
+ V.forEach(v=>{if(v.s1<=s)return;const o0=v.s0>=s?v.o0:Math.max(v.o0,x.o),km=v.o1-o0;if(km>=1)post.push({s1:v.s1,km})});
+ return{d,o:x.o,antes:x.o-d.odoIni,despues:d.odoFin-x.o,nPost:post.length,ultimo:post.length?post[post.length-1].s1:null,sigue:(d.odoFin-x.o)>=(S.config.satKmPost||5)}}
+function renderDet(){
+ const el=$('#tbl-det');if(!el)return;
+ const days=S.satLotes.filter(l=>l.det&&l.p).sort((a,b)=>a.dia<b.dia?1:a.dia>b.dia?-1:(a.placa<b.placa?-1:1));
+ const sp=$('#det-placa'),sm=$('#det-mes'),cp=sp.value,cm=sm.value,par=S.config.satParadaMin||10;
+ sp.innerHTML='<option value="">Todos</option>'+[...new Set(days.map(l=>l.placa))].sort().map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');
+ sm.innerHTML='<option value="">Todos los meses</option>'+[...new Set(days.map(l=>l.dia.slice(0,7)))].sort().reverse().map(m=>`<option value="${m}">${esc(capi(mesTxt(m)))}</option>`).join('');
+ if([...sp.options].some(o=>o.value===cp))sp.value=cp;if([...sm.options].some(o=>o.value===cm))sm.value=cm;
+ if(document.activeElement!==$('#det-par'))$('#det-par').value=par;if(document.activeElement!==$('#det-kmp'))$('#det-kmp').value=S.config.satKmPost||5;
+ const pl=sp.value,mes=sm.value,okP=x=>!pl||x===pl,okM=f=>!mes||(f||'').slice(0,7)===mes;
+ const DD=days.filter(l=>okP(l.placa)&&okM(l.dia));
+ el.innerHTML=DD.length?`<tr><th>Vehículo</th><th>Día</th><th>Primer evento</th><th>Último evento</th><th class="n">Odómetro Satrack</th><th class="n">Km del día</th><th class="n">Viajes</th><th>Archivo</th><th></th></tr>`+
+  DD.map(l=>`<tr><td><b>${esc(l.placa)}</b></td><td>${fd(l.dia)}</td><td>${detHM(l.ini)}</td><td>${detHM(l.fin)}</td><td class="n">${fmt(l.odoIni)} → ${fmt(l.odoFin)}</td><td class="n">${fmt(l.odoFin-l.odoIni)}</td><td class="n">${detViajes(l,par).filter(v=>v.km>=1).length}</td><td class="small muted">${esc(l.archivo||'')}</td><td class="n"><button class="btn sec sm" data-dd="${esc(l.id)}">Eliminar</button></td></tr>`).join('')
+  :'<tr><td class="muted">Aún no se ha cargado ningún detalle de recorrido.</td></tr>';
+ el.querySelectorAll('[data-dd]').forEach(b=>b.onclick=()=>{if(confirm('¿Eliminar este día del detalle de recorrido? Los tanqueos no se tocan y los km volverán a calcularse con el informe diario de Satrack.')){S.satLotes=S.satLotes.filter(l=>l.id!==b.dataset.dd);detVer++;save();renderAll()}});
+ /* por tanqueo */
+ const T=S.tanqueos.filter(r=>okP(r.placa)&&okM(r.fecha)&&detDia(r.placa,r.fecha)).sort((a,b)=>dtT(a)-dtT(b));
+ $('#tbl-det-tq').innerHTML=T.length?`<tr><th>Fecha / hora</th><th>Vehículo</th><th class="n">Galones</th><th class="n">Odómetro conductor</th><th class="n">Odómetro Satrack a esa hora</th><th class="n">Km antes del tanqueo (ese día)</th><th class="n">Km después del tanqueo (ese día)</th><th class="n">Viajes después</th><th>Último movimiento</th><th>Lectura</th></tr>`+
+  T.map(r=>{const a=detAnTq(r);
+   if(a.sinCob)return `<tr><td>${fd(r.fecha)} ${esc(r.hora||'')}</td><td><b>${esc(r.placa)}</b></td><td class="n">${fmtG(r.gal)}${r.full?' (full)':''}</td><td class="n">${fmt(r.odo)}</td><td colspan="6" class="muted">La hora del tanqueo queda fuera de lo cubierto por el reporte (${detHM(a.d.ini)}–${detHM(a.d.fin)}). Cargue el reporte completo del día.</td></tr>`;
+   return `<tr><td>${fd(r.fecha)} ${esc(r.hora||'')}</td><td><b>${esc(r.placa)}</b></td><td class="n">${fmtG(r.gal)}${r.full?' (full)':''}</td><td class="n">${fmt(r.odo)}</td><td class="n">${fmt(a.o,0)}</td><td class="n">${fmt(a.antes,0)}</td><td class="n"><b>${fmt(a.despues,0)}</b></td><td class="n">${a.nPost}</td><td>${a.ultimo!=null?detHM(a.ultimo):'—'}</td><td>${a.sigue?chip('warn','SIGUIÓ OPERANDO'):chip('ok','SIN MOVIMIENTO POSTERIOR')}<div class="small muted">${a.sigue?'Recorrió '+fmt(a.despues,0)+' km en '+a.nPost+' viaje'+(a.nPost===1?'':'s')+' después de tanquear (hasta las '+detHM(a.d.fin)+'): esos km pertenecen al período siguiente.':'No hubo recorrido relevante después del tanqueo (menos de '+(S.config.satKmPost||5)+' km).'}</div></td></tr>`}).join('')
+  :'<tr><td class="muted">No hay tanqueos registrados en los días cargados.</td></tr>';
+ /* por período entre tanqueos full */
+ const P=todosPeriodos().filter(q=>okP(q.placa)&&okM(q.B.fecha)&&(detDia(q.placa,q.A.fecha)||detDia(q.placa,q.B.fecha))).sort((a,b)=>dtT(a.B)-dtT(b.B));
+ $('#tbl-det-per').innerHTML=P.length?`<tr><th>Vehículo</th><th>Período (tanqueo full → tanqueo full)</th><th class="n">Galones</th><th class="n">Km odómetro conductor</th><th class="n">Km Satrack informe diario</th><th class="n">Km Satrack detalle (hora exacta)</th><th class="n">Detalle vs odómetro</th><th class="n">Consumo real (gal/km)</th><th class="n">Desv. vs estándar</th><th>Cobertura del detalle</th></tr>`+
+  P.map(q=>{const kd=q.kmDet,kI=kd!=null?q.kmSatInf:q.kmSat,cons=kd>0?q.gal/kd:null,dev=cons!=null?(cons-q.veh.std)/q.veh.std*100:null,dif=kd!=null&&q.kmOdo>0?(kd-q.kmOdo)/q.kmOdo*100:null;
+   const why=[];if(q.odoSatA==null)why.push(detDia(q.placa,q.A.fecha)?'hora del tanqueo inicial fuera de cobertura':'falta el reporte del '+fd(q.A.fecha));if(q.odoSatB==null)why.push(detDia(q.placa,q.B.fecha)?'hora del tanqueo final fuera de cobertura':'falta el reporte del '+fd(q.B.fecha));
+   return `<tr><td><b>${esc(q.placa)}</b></td><td>${fd(q.A.fecha)} ${esc(q.A.hora||'')} → ${fd(q.B.fecha)} ${esc(q.B.hora||'')}</td><td class="n">${fmt(q.gal,1)}</td><td class="n">${fmt(q.kmOdo)}</td><td class="n">${kI==null?'—':fmt(kI,0)}</td><td class="n">${kd==null?'—':'<b>'+fmt(kd,0)+'</b>'}</td><td class="n">${sg(dif)}</td><td class="n">${cons==null?'—':'<b>'+fmt(cons,3)+'</b>'}<div class="small muted">estándar ${fmt(q.veh.std,3)}</div></td><td class="n">${dev==null?'—':chip(Math.abs(dev)<=S.config.tolConsumo?'ok':'warn',sg(dev))}</td><td>${kd!=null?chip('ok','COMPLETA'):chip('na','INCOMPLETA')}${why.length?'<div class="small muted">'+esc(why.join('; '))+'</div>':''}</td></tr>`}).join('')
+  :'<tr><td class="muted">Ningún período entre tanqueos full tiene aún reporte de detalle en alguno de sus dos extremos.</td></tr>'}
+
 function analizarPlaca(placa){
   const rs=recsOf(placa),veh=vehiculo(placa),cfg=S.config,flags={};
   const add=(id,n,c,m)=>(flags[id]=flags[id]||[]).push({n,c,m});
@@ -754,6 +870,9 @@ function analizarPlaca(placa){
     if(sr.length){p.kmSat=sr.reduce((s,x)=>s+x.km,0);p.fuenteSat='Informe Satrack ('+sr.length+' registro'+(sr.length>1?'s':'')+')'}
     else if(man.length){p.kmSat=man.reduce((s,r)=>s+Number(r.satKm),0);p.fuenteSat='Ingreso manual'}
     else{p.kmSat=null;p.fuenteSat=null}
+    /* Detalle de recorrido: km exactos entre las horas de los dos tanqueos (odómetro Satrack acumulado) */
+    p.odoSatA=odoDet(placa,A);p.odoSatB=odoDet(placa,B);p.kmDet=null;p.kmSatInf=null;
+    if(p.odoSatA!=null&&p.odoSatB!=null&&p.odoSatB>=p.odoSatA){p.kmDet=p.odoSatB-p.odoSatA;p.kmSatInf=p.kmSat;p.kmSat=p.kmDet;p.fuenteSat='Detalle de recorrido (hora exacta del tanqueo)'}
     const d=p.kmSat==null?null:dpair(p.kmOdo,p.kmSat);
     p.difAbs=d?d.abs:null;p.difSign=d?d.sign:null;p.difPct=d&&p.kmOdo>0?d.pct:null;
     p.gal=seg.reduce((s,r)=>s+(r.gal||0),0);
@@ -1870,7 +1989,7 @@ function satArchivo(file){
   if(ext==='pdf'){if(typeof pdfjsLib==='undefined')return toast('Leer PDF requiere conexión a internet (pdf.js)');pdfRows(file).then(fin).catch(()=>toast('No se pudo leer el PDF (¿es un escaneo sin texto?). Use el Excel o CSV.'));return}
   const rd=new FileReader();
   if(ext==='csv'||ext==='txt'){rd.onload=()=>fin(parseCSV(rd.result));rd.readAsText(file,'UTF-8')}
-  else if(typeof XLSX!=='undefined'){rd.onload=()=>{try{const wb=XLSX.read(rd.result,{type:'array',cellDates:true});let best=null,bs=-1;
+  else if(typeof XLSX!=='undefined'){rd.onload=()=>{try{const wb=XLSX.read(rd.result,{type:'array',cellDates:true});{const dj=detLeerWb(wb);if(dj){detGuardar(dj,nombre);return}}let best=null,bs=-1;
     wb.SheetNames.forEach(n=>{const rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:''});let sc=0;
       for(let i=0;i<Math.min(20,rows.length);i++){const hd=rows[i].map(String),c=detectarCols(hd),k=[c.placa,c.desde,c.km].filter(x=>x>=0).length+(hd.some(x=>/^fecha/.test(norm(x)))?1:0);if(k>sc)sc=k}
       if(sc>bs){bs=sc;best=rows}});/* elige la hoja con fecha + placa + distancia (p. ej. «Detalle») */
@@ -2075,7 +2194,7 @@ function renderNivelComb(){
   try{if('Notification' in window&&Notification.permission==='granted')bajos.forEach(n=>{const k='igc_nv_'+hoyCO()+'_'+n.placa;if(!localStorage.getItem(k)){new Notification('Combustible bajo · '+n.placa,{body:msgNivel(n)});localStorage.setItem(k,'1')}})}catch(e){}
 }
 function renderSatrack(){
-  const lotes=S.satLotes;
+  const lotes=S.satLotes.filter(l=>!l.det);
   $('#tbl-lotes').innerHTML=lotes.length?`<tr><th>Archivo</th><th>Cargado</th><th class="n">Registros vigentes</th><th></th></tr>`+lotes.map(l=>`<tr><td>${l.url?`<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.archivo)}</a>`:esc(l.archivo)}${l.intervalo?'<div class="small muted">Intervalo: '+esc(l.intervalo)+'</div>':''}</td><td>${fCarga(l.fecha)}</td><td class="n">${S.satrack.filter(s=>s.lote===l.id).length}</td><td class="n">${esPdfLote(l)?`<button class="btn sec sm" data-vp="${l.id}">Ver PDF</button> `:''}<button class="btn sec sm" data-dl="${l.id}">Eliminar registros</button></td></tr>`).join(''):'<tr><td class="muted">Aún no se ha cargado ningún informe de Satrack.</td></tr>';
   $$('#tbl-lotes [data-dl]').forEach(b=>b.onclick=()=>{if(confirm('¿Eliminar los registros de este informe? Los tanqueos y viajes no se tocan.')){S.satrack=S.satrack.filter(s=>s.lote!==b.dataset.dl);S.satLotes=S.satLotes.filter(l=>l.id!==b.dataset.dl);fDel('satpdf:'+b.dataset.dl);pdfCloudDel(b.dataset.dl);save();renderAll()}});
   $$('#tbl-lotes [data-vp]').forEach(b=>b.onclick=()=>spVer(b.dataset.vp));
@@ -3154,7 +3273,8 @@ function initExtra(){
  $$('[data-xl]').forEach(b=>b.onclick=()=>exportXLSX(b.dataset.xl));
  $('#xl-todo').onclick=()=>exportXLSX('todo');
  $$('[data-pdf]').forEach(b=>b.onclick=()=>exportPDF(b.dataset.pdf));$('#pdf-todo').onclick=()=>exportPDF('todo');
- $('#im-pdf').onclick=()=>exportInformeMensualPDF($('#im-mes').value);$('#sop-pdf').onclick=exportSoportesPDF;$('#fd-mes').onchange=renderDocs;$('#pc-mes').onchange=renderPreComp;$('#pc-placa').onchange=renderPreComp;
+ $('#im-pdf').onclick=()=>exportInformeMensualPDF($('#im-mes').value);$('#sop-pdf').onclick=exportSoportesPDF;$('#det-btn').onclick=()=>$('#det-file').click();$('#det-file').onchange=e=>{if(e.target.files.length)detImportar(e.target.files);e.target.value=''};$('#det-placa').onchange=renderDet;$('#det-mes').onchange=renderDet;
+ $('#det-par').onchange=e=>{S.config.satParadaMin=Math.max(0,+e.target.value||0);save();renderAll()};$('#det-kmp').onchange=e=>{S.config.satKmPost=Math.max(0,+e.target.value||0);save();renderAll()};$('#fd-mes').onchange=renderDocs;$('#pc-mes').onchange=renderPreComp;$('#pc-placa').onchange=renderPreComp;
  $('#f-pre').onsubmit=guardarPre;$('#pr-imp').onclick=()=>$('#pr-file').click();$('#pr-file').onchange=e=>{const f=e.target.files[0];if(f)impPre(f);e.target.value=''};
  $('#fa-btn').onclick=()=>$('#fa-file').click();$('#fa-file').onchange=e=>{if(e.target.files.length)cargarFacturas([...e.target.files]);e.target.value=''};
  $('#fa-nc-btn').onclick=()=>$('#fa-nc-file').click();$('#fa-nc-file').onchange=e=>{if(e.target.files.length)cargarFacturas([...e.target.files],true);e.target.value=''};
@@ -3575,7 +3695,7 @@ function satPdfWire(){$('#sp-btn').onclick=()=>$('#sp-file').click();$('#sp-file
 /* ===================== Arranque ===================== */
 function goTab(t){$$('#nav button').forEach(x=>x.classList.toggle('on',x.dataset.tab===t));$$('section').forEach(s=>s.classList.toggle('on',s.id==='tab-'+t));if(t==='gerencial')renderGerencial();if(t==='config'&&typeof satCfgLoad==='function')satCfgLoad()}
 function renderAll(){
-  renderResumen();renderTanqueos();renderViajes();renderSatrack();renderRendDiario();renderNivelComb();renderConfig();renderPre();renderPreComp();renderFacturas();fillSop();renderCloudCfg();
+  renderResumen();renderTanqueos();renderViajes();renderSatrack();renderDet();renderRendDiario();renderNivelComb();renderConfig();renderPre();renderPreComp();renderFacturas();fillSop();renderCloudCfg();
   const g=$('#g-mes');if(g&&!g.options.length)fillMeses();
   if($('#tab-gerencial').classList.contains('on'))renderGerencial();
 }
