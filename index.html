@@ -816,6 +816,29 @@ function detAnTq(r){const d=detDia(r.placa,r.fecha);if(!d)return null;
  const V=detViajes(d,S.config.satParadaMin||10),post=[];
  V.forEach(v=>{if(v.s1<=s)return;const o0=v.s0>=s?v.o0:Math.max(v.o0,x.o),km=v.o1-o0;if(km>=1)post.push({s1:v.s1,km})});
  return{d,o:x.o,antes:x.o-d.odoIni,despues:d.odoFin-x.o,nPost:post.length,ultimo:post.length?post[post.length-1].s1:null,sigue:(d.odoFin-x.o)>=(S.config.satKmPost||5)}}
+
+/* Validación por hora de los dos tanqueos de un período (para Conciliación) */
+const detPorque=q=>{const w=[];if(q.odoSatA==null)w.push(detDia(q.placa,q.A.fecha)?'la hora del tanqueo inicial queda fuera de lo cubierto por el reporte':'falta el detalle de recorrido del '+fd(q.A.fecha));if(q.odoSatB==null)w.push(detDia(q.placa,q.B.fecha)?'la hora del tanqueo final queda fuera de lo cubierto por el reporte':'falta el detalle de recorrido del '+fd(q.B.fecha));return w.join('; ')};
+const detTxtPost=(a,quien)=>!a||a.sinCob?null:(a.sigue?'Después del tanqueo '+quien+' siguió operando '+fmt(a.despues,0)+' km en '+a.nPost+' viaje'+(a.nPost===1?'':'s')+' (último movimiento '+detHM(a.ultimo)+')':'Sin movimiento relevante después del tanqueo '+quien);
+function detCelda(q){
+ if(q.kmDet==null)return chip('na','SIN DETALLE')+'<div class="small muted">'+esc(detPorque(q)||'Sin reporte')+'</div>';
+ const a=detAnTq(q.A),b=detAnTq(q.B),tb=detTxtPost(b,'final'),ta=a&&!a.sinCob&&a.sigue?'Tras el tanqueo inicial recorrió '+fmt(a.despues,0)+' km ese día (incluidos en este período)':null;
+ return chip('ok','HORA EXACTA')+(ta?'<div class="small muted">'+esc(ta)+'</div>':'')+(tb?'<div class="small muted">'+esc(tb)+(b.sigue?': esos km pasan al próximo período':'')+'</div>':'')}
+function detTqHTML(q){
+ const fila=(tit,r)=>{const a=detAnTq(r);if(!a)return `<tr><td>${tit}</td><td>${fd(r.fecha)} ${esc(r.hora||'')}</td><td class="n">${fmt(r.odo)}</td><td colspan="6" class="muted">Sin detalle de recorrido de ese día</td></tr>`;
+  if(a.sinCob)return `<tr><td>${tit}</td><td>${fd(r.fecha)} ${esc(r.hora||'')}</td><td class="n">${fmt(r.odo)}</td><td colspan="6" class="muted">La hora queda fuera de lo cubierto por el reporte (${detHM(a.d.ini)}–${detHM(a.d.fin)})</td></tr>`;
+  return `<tr><td>${tit}</td><td>${fd(r.fecha)} ${esc(r.hora||'')}</td><td class="n">${fmt(r.odo)}</td><td class="n">${fmt(a.o,0)}</td><td class="n">${fmt(a.antes,0)}</td><td class="n"><b>${fmt(a.despues,0)}</b></td><td class="n">${a.nPost}</td><td>${a.ultimo!=null?detHM(a.ultimo):'—'}</td><td>${a.sigue?chip('warn','SIGUIÓ OPERANDO'):chip('ok','SIN MOVIMIENTO')}</td></tr>`};
+ const a=detAnTq(q.A),b=detAnTq(q.B);
+ let h='<h3>Validación por hora de los tanqueos (Detalle de recorrido de Satrack)</h3>';
+ if(!detDia(q.placa,q.A.fecha)&&!detDia(q.placa,q.B.fecha))return h+'<p class="muted small">Aún no se ha cargado el detalle de recorrido de los días de estos tanqueos (pestaña «Informe Satrack»). Con él, el kilometraje de Satrack se calcula a la hora exacta de cada tanqueo.</p>';
+ h+=`<div class="wrap"><table class="tbl"><tr><th></th><th>Fecha / hora</th><th class="n">Odómetro conductor</th><th class="n">Odómetro Satrack a esa hora</th><th class="n">Km antes (ese día)</th><th class="n">Km después (ese día)</th><th class="n">Viajes después</th><th>Último movimiento</th><th>Lectura</th></tr>${fila('Tanqueo inicial',q.A)}${fila('Tanqueo final',q.B)}</table></div>`;
+ if(q.kmDet!=null){
+  h+=`<p class="msg">Km Satrack del período = odómetro Satrack final (${fmt(q.odoSatB,0)}) − inicial (${fmt(q.odoSatA,0)}) = <b>${fmt(q.kmDet,0)} km</b>, medidos entre la hora exacta de cada tanqueo.${q.kmSatInf!=null?' Con el informe diario de Satrack habría dado '+fmt(q.kmSatInf,0)+' km.':''}</p>`;
+  const tb=detTxtPost(b,'final');
+  if(a&&!a.sinCob&&a.sigue)h+=`<p class="msg">Después del tanqueo inicial el vehículo recorrió ${fmt(a.despues,0)} km ese mismo día en ${a.nPost} viaje${a.nPost===1?'':'s'}: esos km <b>sí</b> corresponden a este período.</p>`;
+  if(tb)h+=`<p class="msg">${esc(tb)}${b.sigue?': esos km <b>no</b> se cargan a este período, pertenecen al siguiente.':'.'}</p>`;
+ }else h+=`<p class="msg">${chip('na','DETALLE INCOMPLETO')} ${esc(detPorque(q))}. Mientras tanto, el kilometraje de Satrack sale ${q.kmSat!=null?'del informe diario o ingreso manual':'sin dato'}.</p>`;
+ return h}
 function renderDet(){
  const el=$('#tbl-det');if(!el)return;
  const days=S.satLotes.filter(l=>l.det&&l.p).sort((a,b)=>a.dia<b.dia?1:a.dia>b.dia?-1:(a.placa<b.placa?-1:1));
@@ -924,7 +947,7 @@ function evaluar(p,flags){
   let e;
   if(p.kmOdo<=0||f('ERROR DE LECTURA'))e={n:'err',t:'ERROR DE LECTURA',m:'El kilometraje final es inferior al kilometraje inicial o no hay avance. Verificar digitación, fotografía del odómetro o posible inconsistencia del registro.'};
   else if(f('SALTO ANORMAL DE ODÓMETRO'))e={n:'err',t:'SALTO ANORMAL DE ODÓMETRO',m:f('SALTO ANORMAL DE ODÓMETRO').m};
-  else if(p.difPct==null)e={n:'na',t:'SIN COMPARACIÓN CON SATRACK',m:'No hay km de Satrack para este período (suba el informe de Satrack o digite los km del intervalo), por lo que no es posible comparar fuentes de kilometraje.'};
+  else if(p.difPct==null)e={n:'na',t:'SIN COMPARACIÓN CON SATRACK',m:'No hay km de Satrack para este período (suba el «Detalle de recorrido» de Satrack de los días de los dos tanqueos o digite los km del intervalo), por lo que no es posible comparar fuentes de kilometraje.'};
   else if(p.difPct<=cfg.tolPct)e={n:'ok',t:'NORMAL',m:'La diferencia entre odómetro y Satrack ('+fmt(p.difPct,1)+' %) está dentro de la tolerancia configurada ('+fmt(cfg.tolPct,1)+' %).'};
   else{
     const crit=p.hist?p.difPct>p.hist.mean+2*p.hist.sd:p.difPct>cfg.tolPct*cfg.critFactor;
@@ -985,7 +1008,7 @@ function calidad(p){
 
 function conclusion(p){
   let s='Durante el período analizado ('+fd(p.A.fecha)+' – '+fd(p.B.fecha)+'), el vehículo '+p.placa+' registró '+fmt(p.kmOdo)+' km según odómetro';
-  if(p.kmSat!=null)s+=' y '+fmt(p.kmSat)+' km según Satrack'+(p.difPct!=null?', con una diferencia de '+fmt(p.difPct,0)+' %':'');
+  if(p.kmSat!=null)s+=' y '+fmt(p.kmSat)+' km según Satrack'+(p.kmDet!=null?' (detalle por hora)':'')+(p.difPct!=null?', con una diferencia de '+fmt(p.difPct,0)+' %':'');
   s+='. ';
   s+=p.nViajes?'Realizó '+p.nViajes+' viaje'+(p.nViajes>1?'s':''):'No hay viajes registrados en el período';
   if(p.ralentiH!=null)s+=(p.nViajes?' y presentó ':' y se registraron ')+fmt(p.ralentiH,0)+' horas de ralentí';
@@ -1183,10 +1206,10 @@ function renderResumen(){
   const per=todosPeriodos().sort((a,b)=>dtT(b.B)-dtT(a.B));
   const t=$('#tbl-periodos');
   $('#vacio-periodos').textContent=per.length?'':'Aún no hay períodos. Registre al menos dos tanqueos full del mismo vehículo.';
-  t.innerHTML=per.length?`<tr><th>Vehículo</th><th>Período</th><th class="n">Km odómetro</th><th class="n">Km Satrack</th><th class="n">Dif. %</th><th class="n">Viajes</th><th class="n">Combustible</th><th class="n">Dif. galones vs estándar</th><th class="n">Ralentí (h)</th><th class="n">Gal. en ralentí</th><th class="n">Gal. esperados totales<div class="small muted">rodando + ralentí</div></th><th class="n">Dif. consumo total<div class="small muted">real − esperado</div></th><th class="n">Gal. tanqueados</th><th class="n">Gal. estimados viajes<div class="small muted">según rutas configuradas</div></th><th class="n">Dif. tanqueado vs viajes<div class="small muted">tanqueado − estimado</div></th><th class="n">Gal. esperados por km Satrack<div class="small muted">km Satrack × estándar</div></th><th class="n">Dif. tanqueado vs km Satrack<div class="small muted">tanqueado − esperado</div></th><th>Estado</th><th>Rutas repetidas</th><th>Calidad del dato</th></tr>`+
+  t.innerHTML=per.length?`<tr><th>Vehículo</th><th>Período</th><th class="n">Km odómetro</th><th class="n">Km Satrack<div class="small muted">detalle por hora</div></th><th class="n">Dif. %</th><th>Validación por hora de los tanqueos</th><th class="n">Viajes</th><th class="n">Combustible</th><th class="n">Dif. galones vs estándar</th><th class="n">Ralentí (h)</th><th class="n">Gal. en ralentí</th><th class="n">Gal. esperados totales<div class="small muted">rodando + ralentí</div></th><th class="n">Dif. consumo total<div class="small muted">real − esperado</div></th><th class="n">Gal. tanqueados</th><th class="n">Gal. estimados viajes<div class="small muted">según rutas configuradas</div></th><th class="n">Dif. tanqueado vs viajes<div class="small muted">tanqueado − estimado</div></th><th class="n">Gal. esperados por km Satrack<div class="small muted">km Satrack × estándar</div></th><th class="n">Dif. tanqueado vs km Satrack<div class="small muted">tanqueado − esperado</div></th><th>Estado</th><th>Rutas repetidas</th><th>Calidad del dato</th></tr>`+
     per.map(p=>{const k=p.placa+'|'+p.B.id;
       const rep=p.rep?(p.rep.alerta?chip(Math.abs(p.rep.pct)>S.config.tolRepeticion*2?'crit':'warn',(p.rep.dif>0?'+':'−')+fmt(Math.abs(p.rep.pct),0)+' % galones'):chip('ok','Similar')):'<span class="muted">—</span>';
-      return `<tr class="click ${k===selKey?'sel':''}" data-k="${esc(k)}"><td><b>${esc(p.placa)}</b></td><td>${fd(p.A.fecha)} – ${fd(p.B.fecha)}</td><td class="n">${fmt(p.kmOdo)}</td><td class="n">${fmt(p.kmSat)}</td><td class="n">${p.difPct==null?'—':fmt(p.difPct,1)+' %'}</td><td class="n">${p.nViajes}</td><td class="n">${money(p.costo)}</td><td class="n">${(()=>{const k=kmBase(p,S.config.baseKm);if(!k)return '—';const e=k*p.veh.std;return sgal(p.gal-e)+' <span class="muted small">('+sg((p.gal-e)/e*100)+')</span>'})()}</td>${(()=>{const c=consTotal(p,S.config.baseKm);return `<td class="n">${p.ralentiH==null?'—':fmt(p.ralentiH,1)+' h'}</td><td class="n">${c&&c.gr!=null?fmt(c.gr,1)+' gal':'—'}</td><td class="n">${c?fmt(c.tot,1)+' gal<div class="small muted">'+fmt(c.rod,1)+' + '+(c.gr!=null?fmt(c.gr,1):'0 (sin ralentí)')+'</div>':'—'}</td><td class="n">${c?(c.pct==null?sgal(c.dif):chip(nivKm(c.pct,S.config.tolConsumo),sgal(c.dif)+' ('+sg(c.pct)+')')):'—'}</td>`})()}${(()=>{const g=cmpGal(p),cd=x=>x?(x.n==='ok'?sgal(x.dif):chip(x.n,sgal(x.dif))):'<span class="muted">—</span>';
+      return `<tr class="click ${k===selKey?'sel':''}" data-k="${esc(k)}"><td><b>${esc(p.placa)}</b></td><td>${fd(p.A.fecha)} – ${fd(p.B.fecha)}</td><td class="n">${fmt(p.kmOdo)}</td><td class="n">${fmt(p.kmSat)}${p.kmSat!=null?'<div class="small muted">'+(p.kmDet!=null?'detalle · hora exacta':esc(p.fuenteSat||''))+'</div>':''}</td><td class="n">${p.difPct==null?'—':fmt(p.difPct,1)+' %'}</td><td>${detCelda(p)}</td><td class="n">${p.nViajes}</td><td class="n">${money(p.costo)}</td><td class="n">${(()=>{const k=kmBase(p,S.config.baseKm);if(!k)return '—';const e=k*p.veh.std;return sgal(p.gal-e)+' <span class="muted small">('+sg((p.gal-e)/e*100)+')</span>'})()}</td>${(()=>{const c=consTotal(p,S.config.baseKm);return `<td class="n">${p.ralentiH==null?'—':fmt(p.ralentiH,1)+' h'}</td><td class="n">${c&&c.gr!=null?fmt(c.gr,1)+' gal':'—'}</td><td class="n">${c?fmt(c.tot,1)+' gal<div class="small muted">'+fmt(c.rod,1)+' + '+(c.gr!=null?fmt(c.gr,1):'0 (sin ralentí)')+'</div>':'—'}</td><td class="n">${c?(c.pct==null?sgal(c.dif):chip(nivKm(c.pct,S.config.tolConsumo),sgal(c.dif)+' ('+sg(c.pct)+')')):'—'}</td>`})()}${(()=>{const g=cmpGal(p),cd=x=>x?(x.n==='ok'?sgal(x.dif):chip(x.n,sgal(x.dif))):'<span class="muted">—</span>';
         return `<td class="n">${fmt(p.gal,1)} gal</td><td class="n">${g.v?fmt(g.v.est,1)+' gal<div class="small muted">'+p.nViajes+' viaje'+(p.nViajes===1?'':'s')+'</div>':(p.viajesSinKm?'<span class="muted small">'+p.viajesSinKm+' viaje(s) con ruta sin km estándar<br>(complete los km en Configuración → Rutas)</span>':'<span class="muted small">Sin viajes registrados</span>')}</td><td class="n">${cd(g.v)}</td><td class="n">${g.s?fmt(g.s.esp,1)+' gal<div class="small muted">'+fmt(g.s.km,1)+' km × '+fmt(p.veh.std,3)+'</div>':'<span class="muted small">Sin km Satrack</span>'}</td><td class="n">${cd(g.s)}</td><td>${chip(p.estado.n,p.estado.t)}${g.v&&g.v.n!=='ok'?'<div style="margin-top:4px">'+chip(g.v.n,'ALERTA viajes: '+sgal(g.v.dif)+' (límite '+fmt(g.u,1)+' gal)')+'</div>':''}${g.s&&g.s.n!=='ok'?'<div style="margin-top:4px">'+chip(g.s.n,'ALERTA km Satrack: '+sgal(g.s.dif)+' (límite '+fmt(g.u,1)+' gal)')+'</div>':''}</td>`})()}<td>${rep}</td><td>${chip(p.calidad.n,p.calidad.t)}</td></tr>`}).join(''):'';
   t.querySelectorAll('tr.click').forEach(tr=>tr.onclick=()=>{selKey=tr.dataset.k;renderResumen();$('#detalle').scrollIntoView({behavior:'smooth'})});
   renderAlertasRuta(per);avisarSobreconsumo();
@@ -1219,11 +1242,13 @@ function detalleHTML(p){
     <div class="wrap"><table class="tbl">
       <tr><th>Fuente</th><th class="n">Punto de partida</th><th class="n">Punto final</th><th class="n">Kilómetros</th></tr>
       <tr><td>Odómetro (acumulado del vehículo)</td><td class="n">${fmt(p.A.odo)}</td><td class="n">${fmt(p.B.odo)}</td><td class="n">${fmt(p.kmOdo)} km</td></tr>
-      <tr><td>Satrack (km del intervalo)</td><td class="n">${p.kmSat==null?'—':'0'}</td><td class="n">${p.kmSat==null?'—':fmt(p.kmSat)}</td><td class="n">${p.kmSat==null?'<span class="muted">No disponible</span>':fmt(p.kmSat)+' km'}</td></tr>
+      <tr><td>Satrack (km del intervalo${p.kmDet!=null?', detalle por hora':''})</td><td class="n">${p.kmSat==null?'—':'0'}</td><td class="n">${p.kmSat==null?'—':fmt(p.kmSat)}</td><td class="n">${p.kmSat==null?'<span class="muted">No disponible</span>':fmt(p.kmSat)+' km'}</td></tr>
       <tr><td>Diferencia</td><td></td><td></td><td class="n">${p.difAbs==null?'—':fmt(p.difAbs)+' km'+(p.difSign>0?' (Satrack mayor)':p.difSign<0?' (odómetro mayor)':'')}</td></tr>
       <tr><td>Diferencia %</td><td></td><td></td><td class="n">${p.difPct==null?'—':fmt(p.difPct,1)+' %'} <span class="muted small">respecto al odómetro · tolerancia ${fmt(cfg.tolPct,1)} %</span></td></tr>
     </table></div>
     <p class="muted small">El odómetro es un acumulado con valor propio en cada punto; Satrack informa los km recorridos en el intervalo y arranca en 0. Por eso se comparan km recorridos, no lecturas. ${p.fuenteSat?'Fuente Satrack: '+esc(p.fuenteSat)+'.':''}</p>
+
+    ${detTqHTML(p)}
 
     <h3>Consumo según cada fuente</h3>
     <div class="wrap"><table class="tbl">
