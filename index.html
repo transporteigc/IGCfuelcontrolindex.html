@@ -358,7 +358,13 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
       <div><label>Observación</label><input id="pr-obs"></div>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn" type="submit">Guardar medición</button><button class="btn sec" type="button" id="pr-imp">Importar desde Excel / CSV</button><input type="file" id="pr-file" accept=".csv,.txt,.xlsx,.xls" hidden></div>
-    <p class="muted small">Importación: acepta el reporte del chequeo preoperacional tal como se descarga (columnas <b>Vehículo</b>, <b>Conductor</b>, <b>Fecha</b>, <b>Kilometraje</b>, <b>Medición inicial combustible (Galones)</b> y <b>Comentarios</b>) o un archivo simple con Placa, Fecha, Km y, opcionalmente, Galones. Si importa de nuevo el mismo archivo no se duplican los registros.</p></form>
+    <p class="muted small">Importación: acepta el reporte del chequeo preoperacional tal como se descarga (columnas <b>Vehículo</b>, <b>Conductor</b>, <b>Fecha</b>, <b>Kilometraje</b>, <b>Medición inicial combustible (Galones)</b> y <b>Comentarios</b>) o un archivo simple con Placa, Fecha, Km y, opcionalmente, Galones. Si importa de nuevo el mismo archivo no se duplican los registros.</p>
+    <div style="margin-top:12px;padding:10px;border:1px solid #8884;border-radius:8px">
+      <b>Sincronización automática con Mantenimiento → Inspecciones</b>
+      <p class="muted small" id="sm-est" style="margin:6px 0"></p>
+      <div class="row" id="sm-form" hidden><input id="sm-u" placeholder="Usuario de Mantenimiento" autocomplete="username"><input id="sm-p" type="password" placeholder="Contraseña" autocomplete="current-password"><button class="btn" type="button" id="sm-ok">Vincular</button></div>
+      <div class="row"><button class="btn sec" type="button" id="sm-re" hidden>Enviar pendientes</button><button class="btn sec" type="button" id="sm-off" hidden>Desvincular</button></div>
+    </div></form>
   </div>
   <div class="card">
     <h2>Preoperacional vs viajes: de la medición inicial a la medición inicial del día siguiente</h2>
@@ -2690,7 +2696,134 @@ function guardarPre(ev){ev.preventDefault();
 function renderPre(){renderListas();
  $('#tbl-pre').innerHTML=S.preop.length?'<tr><th>Salida</th><th>Vehículo</th><th>Conductor</th><th class="n">Km medición</th><th class="n">Combustible con regla (gal)</th><th>Observación</th><th></th></tr>'+[...S.preop].sort((a,b)=>dtP(b)-dtP(a)).map(r=>{const cap=(S.vehiculos.find(v=>v.placa===r.placa)||{}).capacidad,ex=isNum(r.galIni)&&cap>0&&r.galIni>cap;return`<tr><td>${r.salida.slice(11,16)==='00:00'?fd(r.salida.slice(0,10)):fdt(r.salida)}</td><td><b>${esc(r.placa)}</b></td><td>${esc(r.conductor)}</td><td class="n">${fmt(r.km)}</td><td class="n">${isNum(r.galIni)?fmt(r.galIni,1)+(ex?' <span class="bad" title="Supera la capacidad registrada del tanque ('+cap+' gal)">⚠</span>':''):'—'}</td><td>${esc(r.obs)}</td><td class="n"><button class="btn sec sm" data-dp="${r.id}">Borrar</button></td></tr>`}).join(''):'<tr><td class="muted">Aún no hay mediciones preoperacionales.</td></tr>';
  $$('#tbl-pre [data-dp]').forEach(b=>b.onclick=()=>{if(confirm('¿Borrar esta medición?')){S.preop=S.preop.filter(x=>x.id!==b.dataset.dp);save();renderAll()}})}
-async function impPre(file){let rows;try{rows=await leerTabla(file)}catch(e){return toast('No se pudo leer el archivo')}
+
+/* ===== Sincronización del chequeo preoperacional con el software de Mantenimiento ===== */
+const SyncMant=(()=>{
+const SERVIDOR={"url": "https://script.google.com/macros/s/AKfycbwrbWsJz9CvHYQUZZvIXdv8RpgkiCZlUNLcG7UbWMPYRYmz-ruu7Ax5eqgoHmAy-6WN/exec", "token": "IGC56f21a70b7b781debe3e6d78695a"};
+const LK='igc_mant_link',QK='igc_mant_cola';
+const D={},eqs=()=>[],iso=d=>d.toISOString().slice(0,10);
+async function unzip(buf){const dv=new DataView(buf),u8=new Uint8Array(buf);let e=u8.length-22;while(e>=0&&dv.getUint32(e,true)!==0x06054b50)e--;if(e<0)throw new Error('El archivo no es un .xlsx válido');
+ if(typeof DecompressionStream==='undefined')throw new Error('Este navegador no puede leer .xlsx; use Chrome, Edge o Safari actualizado');
+ const n=dv.getUint16(e+10,true),out={},td=new TextDecoder();let p=dv.getUint32(e+16,true);
+ for(let i=0;i<n;i++){const meth=dv.getUint16(p+10,true),csz=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),xl=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),lo=dv.getUint32(p+42,true),name=td.decode(u8.subarray(p+46,p+46+nl)),st=lo+30+dv.getUint16(lo+26,true)+dv.getUint16(lo+28,true),data=u8.subarray(st,st+csz);
+  if(/^xl\/(worksheets\/[^/]+\.xml|sharedStrings\.xml|workbook\.xml|_rels\/workbook\.xml\.rels)$/.test(name))out[name]=meth===0?td.decode(data):td.decode(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());p+=46+nl+xl+cl}return out}
+const xmlDoc=s=>new DOMParser().parseFromString(s,'text/xml'),colIdx=r=>{let n=0;for(const ch of r.replace(/\d/g,''))n=n*26+ch.charCodeAt(0)-64;return n-1};
+async function readXlsx(file){const z=await unzip(await file.arrayBuffer()),tx=e=>[...e.getElementsByTagName('t')].map(t=>t.textContent).join('');
+ const ss=z['xl/sharedStrings.xml']?[...xmlDoc(z['xl/sharedStrings.xml']).getElementsByTagName('si')].map(tx):[],rm={};
+ [...xmlDoc(z['xl/_rels/workbook.xml.rels']).getElementsByTagName('Relationship')].forEach(r=>rm[r.getAttribute('Id')]=r.getAttribute('Target'));const out={};
+ [...xmlDoc(z['xl/workbook.xml']).getElementsByTagName('sheet')].forEach(s=>{const rid=s.getAttribute('r:id')||s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id'),t=(rm[rid]||'').replace(/^\/?(xl\/)?/,''),x=z['xl/'+t];if(!x)return;const rows=[];
+  [...xmlDoc(x).getElementsByTagName('row')].forEach(r=>{const a=[];[...r.getElementsByTagName('c')].forEach(c=>{const ty=c.getAttribute('t'),v=c.getElementsByTagName('v')[0],is=c.getElementsByTagName('is')[0];a[colIdx(c.getAttribute('r'))]=ty==='s'&&v?ss[+v.textContent]:ty==='inlineStr'&&is?tx(is):v?v.textContent:''});rows.push(a)});out[s.getAttribute('name')]=rows});return out}
+const nrm=s=>String(s==null?'':s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+function pFecha(v){const s=String(v==null?'':v).trim();let m;if(m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s))return m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');if(/^\d{4}-\d{2}-\d{2}/.test(s))return s.slice(0,10);if(/^\d{5}(\.\d+)?$/.test(s))return iso(new Date(Date.UTC(1899,11,30)+Math.floor(+s)*864e5));return ''}
+const num=v=>{if(typeof v==='number')return isNaN(v)?null:Math.round(v);const s=String(v==null?'':v).trim();if(!s)return null;let t=s.replace(/[^\d.,]/g,'');if(!t)return null;if(/^\d{1,3}([.,]\d{3})+$/.test(t))t=t.replace(/[.,]/g,'');else t=t.replace(',','.');const n=parseFloat(t);return isNaN(n)?null:Math.round(n)};
+function csvRows(t){const d=(t.split('\n')[0].match(/;/g)||[]).length>(t.split('\n')[0].match(/,/g)||[]).length?';':',',R=[];let r=[],c='',q=false;for(let i=0;i<t.length;i++){const ch=t[i];if(q){if(ch==='"'&&t[i+1]==='"'){c+='"';i++}else if(ch==='"')q=false;else c+=ch}else if(ch==='"')q=true;else if(ch===d){r.push(c);c=''}else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&t[i+1]==='\n')i++;r.push(c);R.push(r);r=[];c=''}else c+=ch}if(c||r.length){r.push(c);R.push(r)}return R}
+async function parsePre(file){let sheets;if(/\.csv$/i.test(file.name))sheets={csv:csvRows((await file.text()).replace(/^\ufeff/,''))};else sheets=await readXlsx(file);
+ for(const nm of Object.keys(sheets)){const rows=sheets[nm]||[];for(let hi=0;hi<Math.min(rows.length,25);hi++){const h=rows[hi].map(nrm),f=re=>h.findIndex(x=>re.test(x)),cv=f(/placa|vehiculo|equipo|tracto/),ck=(f(/odometro/)>=0?f(/odometro/):f(/kilometr|^km/)),cf=f(/fecha|marca temporal|timestamp/);
+  if(cv<0||ck<0||cf<0)continue;const cc=f(/conductor|operador|nombre/),ch=f(/horometro|horas/),cb=f(/medicion.*combustible|combustible.*galon|^galones/),E=eqs(),M1=new Map();
+  rows.slice(hi+1).forEach(r=>{const veh=String(r[cv]||'').trim(),fe=pFecha(r[cf]),km=num(r[ck]);if(!veh||!fe||km==null)return;const up=veh.toUpperCase().replace(/[\s-]/g,''),q=E.find(x=>up.includes(String(x.placa||x.codigo).toUpperCase().replace(/[\s-]/g,'')));
+   const k=(q?q.codigo:veh)+'|'+fe,o=M1.get(k);if(!o||km<o.km)M1.set(k,{veh,equipo:q?q.codigo:'',fecha:fe,km,cond:cc>=0?String(r[cc]||'').trim():'',horas:ch>=0?num(r[ch])??'':'',comb:cb>=0?String(r[cb]||'').trim():''})});
+  return[...M1.values()]}}
+ throw new Error('No encontré columnas de vehículo/placa, fecha y odómetro (o kilometraje) en el reporte del preoperacional')}
+const ICAT=[{"n":"Documentos","g":"DOCUMENTOS","t":"TR","it":["Tarjeta de Propiedad Tractocamión","Tarjeta de Propiedad Volco","Licencia de conducción","Soat","Revisión tecnomecánica","Seguro de daños y RC (Responsabilidad civil)"]},{"n":"Seguridad activa y pasiva / cabina","g":"SISTEMA DE SEGURIDAD ACTIVA Y PASIVA / CABINA","t":"T","it":["Luces altas, bajas, direccionales, freno y reversa","Espejos retrovisores y panorámicos firmes","Bocina (pito) funcional","Extintor vigente y en buen estado","Botiquín completo y vigente","Reflectivos / conos","Cinturones de seguridad en buen estado"]},{"n":"Motor y admisión","g":"SISTEMA DE MOTOR Y ADMISIÓN","t":"T","it":["Nivel de aceite del motor adecuado","Sin fugas de aceite visibles","Nivel y estado del refrigerante","Correas en buen estado y tensión correcta","Sistema de admisión (filtro de aire limpio y conexiones firmes)","Sistema de escape sin fugas ni ruidos anormales","Filtros de combustible y aceite sin fugas","Arranque y ralentí del motor normales"]},{"n":"Dirección y suspensión","g":"SISTEMA DE DIRECCIÓN Y SUSPENSIÓN","t":"T","it":["Volante sin juego excesivo","Dirección sin fugas ni ruidos","Amortiguadores sin fugas ni ruidos","Muelles sin fisuras ni hojas partidas","Pernos, bujes y anclajes firmes y lubricados","Balancines y torres"]},{"n":"Transmisión y diferenciales","g":"SISTEMA DE TRANSMISIÓN Y DIFERENCIALES","t":"T","it":["Caja de cambios sin fugas ni ruidos anormales","Palanca de cambios con recorrido normal","Cardán sin juego excesivo ni fisuras","Crucetas lubricadas y sin holgura","Diferenciales sin fugas ni ruidos anormales","Quinta rueda lubricada y con bloqueo funcional"]},{"n":"Frenos","g":"SISTEMA DE FRENOS","t":"TR","it":["Freno de pedal funcional y con recorrido normal","Frenos de seguridad operativo","Presión de aire en rango operativo","Sin fugas de aire o mangueras sueltas"]},{"n":"Combustible","g":"SISTEMA DE COMBUSTIBLE","t":"T","it":["Tanque de combustible sin fugas","Tapa del tanque ajustada y sin pérdida de sellado","Líneas de combustible seguras y sin grietas"]},{"n":"Eléctrico","g":"SISTEMA ELÉCTRICO","t":"TR","it":["Baterías cargadas, sin corrosión","Alternador y cableado sin daños visibles","Tablero de instrumentos y testigos funcionales"]},{"n":"Hidráulico del volco autodescargable","g":"SISTEMA HIDRÁULICO DEL VOLCO AUTODESCARGABLE","t":"R","it":["Cilindro hidráulico telescópico sin fugas ni grietas","Mangueras y acoples sin fugas ni grietas","Nivel del aceite hidráulico adecuado","Bomba hidráulica operativa","Controles de elevación y descenso funcionales","Compuerta trasera asegurada","Volco estable al accionar el sistema","Funcionamiento suave de levantamiento y descenso"]},{"n":"Neumáticos y ruedas","g":"SISTEMA DE NEUMÁTICOS Y RUEDAS","t":"TR","it":["Llantas con presión adecuada y dibujo mayor a 3 mm","Desgaste uniforme del labrado, sin cortes o deformaciones","Estarragos y tuercas de ruedas ajustados","Llanta de repuesto en condiciones de uso"]},{"n":"Carrocería y estructura","g":"SISTEMA DE CARROCERÍA Y ESTRUCTURA","t":"TR","it":["Chasis sin fisuras, soldaduras firmes","Cabina sin daños estructurales","Vidrios limpios y sin grietas","Limpiabrisas funcionales y con líquido","Cierre de puertas correcto y seguro"]}];
+const ISEC=new Map(ICAT.map((s,i)=>[nrm(s.g),i])),IIX=ICAT.map(s=>new Map(s.it.map((l,i)=>[nrm(l),i])));
+function iVal(v){const s=nrm(v);if(s===''||s==='-'||/^(n\/?a|no aplica)$/.test(s))return'NA';return/^(cumple|si|ok|bueno|bien|conforme)$/.test(s)?'C':'NC'}
+function inspBuild(o){const ch=o.tot-o.na.length,n=o.nc.length,j={v:1,o:o.o,k:o.k,ti:o.ti||'',ss:o.ss||null,nc:o.nc,na:o.na,ob:o.ob||{},tot:o.tot,cm:o.com||'',fi:o.fi||'',gal:o.gal||''};
+ return (o.o==='A'?'Inspección de mantenimiento':'Preoperacional (conductor)')+' · '+ch+' ítems revisados · '+(n?n+' no cumple: '+o.nc.map(a=>a[1]).join('; '):'sin hallazgos')+'\n§§'+JSON.stringify(j)}
+function inspInfo(r){const s=String(r.detalle||''),i=s.indexOf('\n§§');let j=null;if(i>=0){try{j=JSON.parse(s.slice(i+3))}catch(e){}}return{txt:i>=0?s.slice(0,i):s,j}}
+async function parseInsp(file){
+ const sh=/\.csv$/i.test(file.name)?{csv:csvRows((await file.text()).replace(/^\ufeff/,''))}:await readXlsx(file),E=eqs();
+ for(const nm of Object.keys(sh)){const rows=sh[nm]||[];
+  for(let hi=0;hi<Math.min(rows.length,25);hi++){
+   const raw=Array.from(rows[hi]||[]),h=raw.map(nrm),f=re=>h.findIndex(x=>re.test(x));
+   const cv=f(/placa|vehiculo|equipo|tracto/),cf=f(/fecha|marca temporal|timestamp/),ck=f(/odometro/)>=0?f(/odometro/):f(/kilometr|^km/);
+   if(cv<0||cf<0||ck<0)continue;
+   const cc=f(/conductor|operador|nombre/),cb=f(/medicion.*combustible|combustible.*galon|^galones/),cx=f(/^comentarios/),cs=f(/firma/),g=Array.from(rows[hi-1]||[]),grp=[];let cu='';
+   for(let c=0;c<h.length;c++){if(g[c]!=null&&String(g[c]).trim()!=='')cu=nrm(g[c]);grp[c]=ISEC.has(cu)?ISEC.get(cu):-1}
+   const out=[];
+   rows.slice(hi+1).forEach(r=>{const veh=String(r[cv]||'').trim(),fe=pFecha(r[cf]);if(!veh||!fe)return;
+    const up=veh.toUpperCase().replace(/[\s-]/g,''),q=E.find(x=>up.includes(String(x.placa||x.codigo).toUpperCase().replace(/[\s-]/g,''))),nc=[],na=[],ob={};let tot=0;
+    for(let c=0;c<h.length;c++){const si=grp[c];if(si<0||!h[c])continue;const l=h[c],v=r[c];
+     if(l==='observaciones'){const t=String(v==null?'':v).trim();if(t&&t!=='-')ob[si]=t;continue}
+     if(l==='foto'||/medicion.*combustible|combustible.*galon|^galones/.test(l))continue;
+     const ii=IIX[si].get(l),key=si+'.'+(ii==null?'x'+c:ii),z=iVal(v);tot++;
+     if(z==='NA')na.push(key);else if(z==='NC')nc.push([key,ii==null?String(raw[c]).trim():ICAT[si].it[ii],String(v).trim()])}
+    const km=num(r[ck]),cond=cc>=0?String(r[cc]||'').trim():'',gal=cb>=0?String(r[cb]==null?'':r[cb]).trim():'',cm=cx>=0?String(r[cx]||'').trim():'',equipo=q?q.codigo:'';
+    out.push({veh,equipo,fecha:fe,km,cond,gal,com:cm==='-'?'':cm,fi:cs>=0?String(r[cs]||'').trim():'',nc,na,ob,tot,k:fe+'|'+(equipo||veh)+'|'+cond+'|'+km+'|'+gal})});
+   return out}}
+ throw new Error('No encontré columnas de vehículo, fecha y kilometraje en el reporte de inspección')}
+const leer=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+const cola=()=>leer(QK,{pre:{},insp:{}});
+const guardarCola=q=>localStorage.setItem(QK,JSON.stringify(q));
+const placaN=s=>String(s||'').toUpperCase().replace(/[\s-]/g,'');
+let ocupado=false,aviso='',otra=false;
+
+function pintar(t){if(t!==undefined)aviso=t;const e=$('#sm-est');if(!e)return;const l=leer(LK,null),q=cola(),n=Object.keys(q.pre).length+Object.keys(q.insp).length;
+ e.textContent=(l?'Vinculado como '+l.nombre:'Sin vincular: ingrese una sola vez su usuario y contraseña de Mantenimiento')+(n?' · '+n+' registro(s) pendiente(s) de enviar':'')+(aviso?' · '+aviso:'');
+ $('#sm-form').hidden=!!l;$('#sm-re').hidden=!(l&&n);$('#sm-off').hidden=!l}
+
+async function encolar(file){
+ if(!/\.(xlsx|csv)$/i.test(file.name))return pintar('El envío a Mantenimiento requiere el reporte en .xlsx o .csv');
+ let pre=[],insp=[];
+ try{pre=await parsePre(file)}catch(e){console.warn(e)}
+ try{insp=(await parseInsp(file)).filter(r=>r.tot>0)}catch(e){console.warn(e)}
+ if(!pre.length&&!insp.length)return pintar('No se encontraron chequeos en el archivo');
+ const q=cola();
+ pre.forEach(r=>q.pre[placaN(r.veh)+'|'+r.fecha]={...r,archivo:file.name});
+ insp.forEach(r=>q.insp[r.k]=r);
+ try{guardarCola(q)}catch(e){return pintar('El archivo es muy grande para la cola: divídalo por periodos')}
+ pintar('');enviar()}
+
+async function api(a,e,d){const l=leer(LK,null);
+ const r=await cloud('api',{session:l.t,a,e,d:d||{}},SERVIDOR,90000);return r.data}
+
+async function enviar(){
+ if(ocupado){otra=true;return}
+ const l=leer(LK,null);let q=cola();
+ if(!l||!(Object.keys(q.pre).length+Object.keys(q.insp).length))return pintar();
+ ocupado=true;const fuera=new Set();let np=0,ni=0;
+ try{
+  pintar('Conectando con Mantenimiento…');
+  const flota=[...await api('list','Tractocamiones'),...await api('list','Traileres')];
+  const equipo=veh=>{const up=placaN(veh),x=flota.find(x=>up.includes(placaN(x.placa||x.codigo)));return x?x.codigo:''};
+  const quitar=(t,k,v)=>{const c=cola();if(JSON.stringify(c[t][k])===v){delete c[t][k];guardarCola(c)}};
+  const Pre=await api('list','Preop');
+  for(const[k,r]of Object.entries(q.pre)){const v=JSON.stringify(r),eq=equipo(r.veh);
+   if(!eq){fuera.add(r.veh);quitar('pre',k,v);continue}
+   const ex=Pre.find(x=>x.equipo===eq&&String(x.fecha).slice(0,10)===r.fecha);
+   await api('save','Preop',{...(ex?{id:ex.id}:{}),fecha:r.fecha,equipo:eq,conductor:r.cond,km_odometro:r.km,horas_motor:r.horas,combustible_gal:r.comb,fuente:'Preoperacional '+r.archivo});
+   quitar('pre',k,v);np++;pintar('Enviando odómetros… '+np)}
+  const Ins=await api('list','Inspecciones');
+  for(const[k,r0]of Object.entries(q.insp)){const v=JSON.stringify(r0),eq=equipo(r0.veh);
+   if(!eq){fuera.add(r0.veh);quitar('insp',k,v);continue}
+   const r={...r0,equipo:eq,k:r0.fecha+'|'+eq+'|'+r0.cond+'|'+r0.km+'|'+r0.gal};
+   const ex=Ins.find(x=>{const j=inspInfo(x).j;return j&&j.k===r.k})||Ins.find(x=>{const j=inspInfo(x).j;return j&&j.o==='C'&&x.equipo===eq&&String(x.fecha).slice(0,10)===r.fecha&&String(x.conductor||'')===r.cond&&String(x.km??'')===String(r.km??'')});
+   const trailer=!(await esTracto(eq));
+   await api('save','Inspecciones',{...(ex?{id:ex.id}:{}),fecha:r.fecha,tipo:trailer?'Trailer':'Tractocamion',equipo:eq,conductor:r.cond,km:r.km==null?'':r.km,resultado:r.nc.length?'No conforme':'Conforme',detalle:inspBuild({o:'C',...r}),accion:ex?(ex.accion||''):''});
+   quitar('insp',k,v);ni++;pintar('Enviando inspecciones… '+ni)}
+  const m='Enviado a Mantenimiento: '+ni+' inspección(es) y '+np+' lectura(s) de odómetro'+(fuera.size?' · No están en la flota: '+[...fuera].join(', '):'');
+  pintar(m);toast(m)
+ }catch(e){const m=e&&e.message||String(e);
+  if(/^Sesi[oó]n/i.test(m))localStorage.removeItem(LK);
+  pintar('No se pudo enviar: '+m);toast('Mantenimiento: '+m)}
+ ocupado=false;if(otra){otra=false;enviar()}}
+let TR=null;
+async function esTracto(c){TR=TR||await api('list','Tractocamiones');return TR.some(x=>x.codigo===c)}
+
+async function vincular(){
+ const u=$('#sm-u').value.trim(),p=$('#sm-p').value;if(!u||!p)return pintar('Escriba usuario y contraseña');
+ pintar('Ingresando…');
+ try{const r=await cloud('login',{u,p},SERVIDOR,45000);
+  if(r.user.rol==='Auditor'||r.user.rol==='Gerencia')return pintar('Ese usuario es de solo consulta; use uno que pueda cargar reportes');
+  localStorage.setItem(LK,JSON.stringify({t:r.token,nombre:r.user.nombre,rol:r.user.rol}));$('#sm-p').value='';pintar('');enviar()
+ }catch(e){pintar('No se pudo vincular: '+(e&&e.message||e))}}
+
+function iniciar(){
+ $('#sm-ok').onclick=vincular;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});$('#sm-re').onclick=enviar;
+ $('#sm-off').onclick=()=>{localStorage.removeItem(LK);pintar('')};
+ window.addEventListener('online',enviar);pintar();enviar()}
+return{encolar,iniciar}})();
+
+async function impPre(file){SyncMant.encolar(file);let rows;try{rows=await leerTabla(file)}catch(e){return toast('No se pudo leer el archivo')}
  const hi=rows.findIndex(r=>r.map(norm).some(x=>/^(placa|vehiculo)\b/.test(x)));if(hi<0)return toast('No se encontró la columna Vehículo / Placa');
  const h=rows[hi].map(norm),f=re=>h.findIndex(x=>re.test(x)),fa=(...L)=>{for(const re of L){const i=f(re);if(i>=0)return i}return -1},
  c={f:fa(/^fecha/,/fecha|hora/),p:fa(/^(placa|vehiculo)/),c:f(/^conductor/),k:fa(/^kilometraje/,/^km(\s|$)/,/odometro/,/kilomet/),g:fa(/^medicion inicial/,/medicion.*combustible.*galon/,/combustible.*galon/,/^galones/),o:f(/^comentarios?$/)};
@@ -3333,7 +3466,7 @@ function initExtra(){
  $$('[data-pdf]').forEach(b=>b.onclick=()=>exportPDF(b.dataset.pdf));$('#pdf-todo').onclick=()=>exportPDF('todo');
  $('#im-pdf').onclick=()=>exportInformeMensualPDF($('#im-mes').value);$('#sop-pdf').onclick=exportSoportesPDF;$('#det-btn').onclick=()=>$('#det-file').click();$('#det-file').onchange=e=>{if(e.target.files.length)detImportar(e.target.files);e.target.value=''};$('#det-placa').onchange=renderDet;$('#det-mes').onchange=renderDet;
  $('#det-par').onchange=e=>{S.config.satParadaMin=Math.max(0,+e.target.value||0);save();renderAll()};$('#det-kmp').onchange=e=>{S.config.satKmPost=Math.max(0,+e.target.value||0);save();renderAll()};$('#fd-mes').onchange=renderDocs;$('#pc-mes').onchange=renderPreComp;$('#pc-placa').onchange=renderPreComp;
- $('#f-pre').onsubmit=guardarPre;$('#pr-imp').onclick=()=>$('#pr-file').click();$('#pr-file').onchange=e=>{const f=e.target.files[0];if(f)impPre(f);e.target.value=''};
+ SyncMant.iniciar();$('#f-pre').onsubmit=guardarPre;$('#pr-imp').onclick=()=>$('#pr-file').click();$('#pr-file').onchange=e=>{const f=e.target.files[0];if(f)impPre(f);e.target.value=''};
  $('#fa-btn').onclick=()=>$('#fa-file').click();$('#fa-file').onchange=e=>{if(e.target.files.length)cargarFacturas([...e.target.files]);e.target.value=''};
  $('#fa-nc-btn').onclick=()=>$('#fa-nc-file').click();$('#fa-nc-file').onchange=e=>{if(e.target.files.length)cargarFacturas([...e.target.files],true);e.target.value=''};
  $('#fa-est').onchange=renderFacturas;$('#fd-est').onchange=renderDocs;$('#fm-ok').onclick=guardarFacManual;
