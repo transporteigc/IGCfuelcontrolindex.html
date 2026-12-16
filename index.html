@@ -362,8 +362,9 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
     <div style="margin-top:12px;padding:10px;border:1px solid #8884;border-radius:8px">
       <b>Sincronización automática con Mantenimiento → Inspecciones</b>
       <p class="muted small" id="sm-est" style="margin:6px 0"></p>
+      <style>#sm-form[hidden],#sm-off[hidden]{display:none!important}</style>
       <div class="row" id="sm-form" hidden><input id="sm-u" placeholder="Usuario de Mantenimiento" autocomplete="username"><input id="sm-p" type="password" placeholder="Contraseña" autocomplete="current-password"><button class="btn" type="button" id="sm-ok">Vincular</button></div>
-      <div class="row"><button class="btn sec" type="button" id="sm-re" hidden>Enviar pendientes</button><button class="btn sec" type="button" id="sm-off" hidden>Desvincular</button></div>
+      <div class="row"><button class="btn sec" type="button" id="sm-off" hidden>Desvincular</button></div>
     </div></form>
   </div>
   <div class="card">
@@ -2758,8 +2759,8 @@ const placaN=s=>String(s||'').toUpperCase().replace(/[\s-]/g,'');
 let ocupado=false,aviso='',otra=false;
 
 function pintar(t){if(t!==undefined)aviso=t;const e=$('#sm-est');if(!e)return;const l=leer(LK,null),q=cola(),n=Object.keys(q.pre).length+Object.keys(q.insp).length;
- e.textContent=(l?'Vinculado como '+l.nombre:'Sin vincular: ingrese una sola vez su usuario y contraseña de Mantenimiento')+(n?' · '+n+' registro(s) pendiente(s) de enviar':'')+(aviso?' · '+aviso:'');
- $('#sm-form').hidden=!!l;$('#sm-re').hidden=!(l&&n);$('#sm-off').hidden=!l}
+ e.textContent=(l?'Vinculado como '+l.nombre:'Sin vincular: ingrese una sola vez su usuario y contraseña de Mantenimiento')+(n?' · '+n+' registro(s) por enviar (automático: deje la página abierta)':'')+(aviso?' · '+aviso:'');
+ $('#sm-form').hidden=!!l;$('#sm-off').hidden=!l}
 
 async function encolar(file){
  if(!/\.(xlsx|csv)$/i.test(file.name))return pintar('El envío a Mantenimiento requiere el reporte en .xlsx o .csv');
@@ -2777,6 +2778,9 @@ async function api(a,e,d){const l=leer(LK,null);
  const r=await cloud('api',{session:l.t,a,e,d:d||{}},SERVIDOR,90000);return r.data}
 
 async function enviar(){
+ if(navigator.locks)return navigator.locks.request('igc_sync_mant',{ifAvailable:true},l=>l?enviarCola():null);
+ return enviarCola()}
+async function enviarCola(){
  if(ocupado){otra=true;return}
  const l=leer(LK,null);let q=cola();
  if(!l||!(Object.keys(q.pre).length+Object.keys(q.insp).length))return pintar();
@@ -2818,9 +2822,9 @@ async function vincular(){
  }catch(e){pintar('No se pudo vincular: '+(e&&e.message||e))}}
 
 function iniciar(){
- $('#sm-ok').onclick=vincular;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});$('#sm-re').onclick=enviar;
+ $('#sm-ok').onclick=vincular;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});
  $('#sm-off').onclick=()=>{localStorage.removeItem(LK);pintar('')};
- window.addEventListener('online',enviar);pintar();enviar()}
+ window.addEventListener('online',enviar);document.addEventListener('visibilitychange',()=>{if(!document.hidden)enviar()});setInterval(enviar,60000);pintar();enviar()}
 return{encolar,iniciar}})();
 
 async function impPre(file){SyncMant.encolar(file);let rows;try{rows=await leerTabla(file)}catch(e){return toast('No se pudo leer el archivo')}
