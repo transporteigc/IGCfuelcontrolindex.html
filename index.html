@@ -468,7 +468,7 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
     <div class="wrap"><table class="tbl" id="tbl-det-per"></table></div>
     <p class="muted small">Consumo real = galones tanqueados en el período ÷ km Satrack entre las horas exactas de los dos tanqueos full. Si el período no tiene cobertura completa se sigue usando el informe diario de Satrack. El odómetro de Satrack puede diferir del tablero del vehículo por un desfase constante; por eso se comparan diferencias entre dos horas, no lecturas absolutas.</p>
   </div>
-  <div class="card" id="sat-pdf-card">
+  <div class="card" id="sat-pdf-card" style="display:none">
     <h2>Estadísticas de Satrack por intervalo entre tanqueos (PDF)</h2>
     <p class="muted small" style="margin-top:0">Adjunte los PDF de estadísticas que entrega Satrack, <b>uno por día</b> (informe diario) o para el intervalo entre dos tanqueos. Al cargarlo, el sistema lee solo el vehículo, el día y el <b>ralentí</b> y lo guarda en el día correspondiente (si el PDF trae una tabla con varios días, guarda cada día). El sistema intenta leer del PDF el vehículo, las fechas y las <b>horas de ralentí</b>; usted confirma o corrige antes de guardar. Del PDF <b>solo se toma el ralentí</b>: los km recorridos salen del informe Excel (o de la API) y no se modifican. El PDF queda adjunto en «Informes cargados».</p>
     <div class="row"><button class="btn" type="button" id="sp-btn">Adjuntar PDF(s) de estadísticas</button><input type="file" id="sp-file" accept=".pdf,application/pdf" multiple hidden></div>
@@ -782,6 +782,12 @@ function detParse(rows,normf){
 const _dc=new WeakMap();
 /* tramos [clase,inicio,fin,odo ini,odo fin]; cada tramo termina donde empieza el siguiente */
 function detSegs(d){let g=_dc.get(d);if(!g){const p=d.p;g=[];for(let i=0;i<p.length-1;i++)g.push([p[i][0],p[i][1],p[i+1][1],p[i][2],p[i+1][2]]);_dc.set(d,g)}return g}
+/* segundos en ralentí + detenido (ni movimiento ni apagado) de un día, entre las horas a y b */
+const detRalSeg=(d,a,b)=>detSegs(d).reduce((x,g)=>g[0]==='R'?x+Math.max(0,Math.min(g[2],b)-Math.max(g[1],a)):x,0);
+function detRal(placa,A,B){let h=0,n=0;const falt=[];
+ for(let f=A.fecha;f<=B.fecha;f=addDias(f,1)){const d=detDia(placa,f);if(!d){falt.push(f);continue}n++;
+  h+=detRalSeg(d,f===A.fecha?detSec(A.hora||'00:00')||0:0,f===B.fecha?detSec(B.hora||'00:00')||0:86400)/3600}
+ return n?{h,falt}:null}
 /* odómetro Satrack a una hora (segundos del día); interpola dentro del tramo */
 function detOdoEn(d,s){if(!d||!d.p||d.p.length<2)return null;
  if(s<=d.ini)return{o:d.odoIni,fuera:d.ini-s};if(s>=d.fin)return{o:d.odoFin,fuera:s-d.fin};
@@ -925,8 +931,8 @@ function analizarPlaca(placa){
     const d=p.kmSat==null?null:dpair(p.kmOdo,p.kmSat);
     p.difAbs=d?d.abs:null;p.difSign=d?d.sign:null;p.difPct=d&&p.kmOdo>0?d.pct:null;
     p.gal=seg.reduce((s,r)=>s+(r.gal||0),0);
-    const srRal0=sr0.filter(x=>x.soloRal),dias0=srRal0.filter(x=>x.t1-x.t0<DIA),srRal=srRal0.filter(x=>x.t1-x.t0<DIA||!dias0.some(d=>d.t0>=x.t0&&d.t1<=x.t1)),cubre=x=>srRal.some(q=>q.t0<=satMid(x)&&satMid(x)<=q.t1),srR=[...srRal,...sr.filter(x=>!cubre(x))].filter(x=>isNum(x.ralentiH)),conR=seg.filter(r=>isNum(r.ralentiH));
-    p.ralentiH=srR.length?srR.reduce((s,x)=>s+x.ralentiH,0):(conR.length?conR.reduce((s,r)=>s+Number(r.ralentiH),0):null);
+    const conR=seg.filter(r=>isNum(r.ralentiH)),dr=detRal(placa,A,B);
+    p.ralentiH=dr?dr.h:(conR.length?conR.reduce((s,r)=>s+Number(r.ralentiH),0):null);p.ralFalt=dr?dr.falt:[];p.ralDet=!!dr;
     p.viajes=S.viajes.filter(v=>v.placa===placa&&dtV(v)>t0&&dtV(v)<=t1).sort((a,b)=>dtV(a)-dtV(b));
     p.nViajes=p.viajes.reduce((s,v)=>s+nV(v),0);
     p.viajesSinKm=p.viajes.filter(sinKmV).length;
@@ -1350,9 +1356,9 @@ function detalleHTML(p){
 function bloqueRalenti(p){
   if(p.ralentiH==null)return '<p class="muted small">No hay horas de ralentí registradas en este período.</p>';
   const cr=p.veh.ralenti,gal=cr!=null?p.ralentiH*cr:null;
-  return `<div class="wrap" style="margin-top:10px"><table class="tbl"><tr><th>Ralentí del período</th><th class="n">Horas de ralentí</th><th class="n">Consumo en ralentí (gal/h)</th><th class="n">Galones consumidos en ralentí</th><th class="n">% del combustible tanqueado</th></tr>
+  return `<div class="wrap" style="margin-top:10px"><table class="tbl"><tr><th>Ralentí + detenido del período</th><th class="n">Horas</th><th class="n">Consumo en ralentí (gal/h)</th><th class="n">Galones consumidos en ralentí</th><th class="n">% del combustible tanqueado</th></tr>
     <tr class="tot"><td><b>${esc(p.placa)}</b></td><td class="n">${fmt(p.ralentiH,1)} h</td><td class="n">${cr==null?'—':fmt(cr,2)}</td><td class="n">${gal==null?'—':fmt(gal,1)+' gal'}</td><td class="n">${gal!=null&&p.gal>0?fmt(gal/p.gal*100,1)+' %':'—'}</td></tr></table></div>
-    ${cr==null?'<p class="muted small">Falta el consumo de ralentí (gal/h) del vehículo en Configuración para calcular los galones.</p>':'<p class="muted small">Galones en ralentí = horas de ralentí del período × consumo de ralentí (gal/h) del vehículo en Configuración.</p>'}`;
+    ${cr==null?'<p class="muted small">Falta el consumo de ralentí (gal/h) del vehículo en Configuración para calcular los galones.</p>':'<p class="muted small">Galones = horas de ralentí + detenido (detalle de recorrido; no incluye apagado) × gal/h del vehículo en Configuración.</p>'}${p.ralFalt&&p.ralFalt.length?'<p class="small bad">Horas incompletas: falta el detalle de recorrido de '+p.ralFalt.map(fd).join(', ')+'.</p>':''}${!p.ralDet?'<p class="small bad">Horas tomadas del ingreso manual: no hay detalle de recorrido en este período.</p>':''}`;
 }
 /* Sobreconsumo por día: consumo estimado (km reales × estándar gal/km + ralentí) frente a los galones esperados según la ruta de TODOS los viajes registrados ese día */
 function sobreDia(pl,f,a,r,rd){
@@ -2099,10 +2105,11 @@ function satImportar(m,unidad){
 function rendDiario(){
   const R=new Map(),get=(d,pl)=>{const k=d+'|'+pl;if(!R.has(k))R.set(k,{fecha:d,placa:pl,km:null,uso:null,vp:null,vm:null,ralH:null,fuenteR:''});return R.get(k)};
   S.satrack.forEach(x=>{if(!(x.t1-x.t0<DIA))return;const o=get(dIso(x.t0),x.placa);
-    if(x.soloRal){o.ralH=x.ralentiH;o.fuenteR='PDF diario';o.lote=x.lote}
+    if(x.soloRal){o.lote=x.lote}
     else{if(isNum(x.km))o.km=(o.km||0)+x.km;if(isNum(x.horasUso))o.uso=x.horasUso;if(isNum(x.velProm))o.vp=x.velProm;if(isNum(x.velMax))o.vm=x.velMax;
-      if(isNum(x.ralentiH)&&o.fuenteR!=='PDF diario'){o.ralH=(o.ralH||0)+x.ralentiH;o.fuenteR='Excel/API'}}});
-  return [...R.values()].filter(o=>o.km>0||o.ralH>0).map(o=>{
+      }});
+  S.satLotes.forEach(l=>{if(l.det&&l.p){const o=get(l.dia,l.placa);o.ralH=detRalSeg(l,0,86400)/3600;o.fuenteR='Detalle de recorrido';if(o.km==null)o.km=l.odoFin-l.odoIni}});
+ return [...R.values()].filter(o=>o.km>0||o.ralH>0).map(o=>{
     const v=vehiculo(o.placa),std=v.std||0.15,rod=o.km>0?o.km*std:null,ralG=(o.ralH!=null&&v.ralenti!=null)?o.ralH*v.ralenti:null,
       tot=(rod||0)+(ralG||0),rend=(o.km>0&&tot>0)?o.km/tot:null,dev=rend!=null?(rend-1/std)/(1/std)*100:null;
     return{...o,std,rod,ralG,tot:o.km>0?tot:null,rend,g100:rend?100/rend:null,dev}});
@@ -2140,7 +2147,7 @@ function nivelComb(pl){
   const dS=(t,tipo)=>diaIni(t)+(tipo==='pre'?0:DIA);/* lectura de la mañana: ese mismo día aún falta; lectura de tanqueo: desde el día siguiente */
   const sat=S.satrack.filter(x=>x.placa===pl&&!x.soloRal&&x.t1-x.t0<DIA&&isNum(x.km)&&x.t0>=dS(Lr.t,Lr.tipo)),kmSat=sat.reduce((x,r)=>x+r.km,0);
   const s0=dS(a.t,a.tipo),srAll=S.satrack.filter(x=>x.placa===pl&&satMid(x)>=s0),soloR0=srAll.filter(x=>x.soloRal),dR=soloR0.filter(x=>x.t1-x.t0<DIA),soloR=soloR0.filter(x=>x.t1-x.t0<DIA||!dR.some(d=>d.t0>=x.t0&&d.t1<=x.t1)),cubre=x=>soloR.some(q=>q.t0<=satMid(x)&&satMid(x)<=q.t1),
-    ralH=[...soloR,...srAll.filter(x=>!x.soloRal&&!cubre(x))].filter(x=>isNum(x.ralentiH)).reduce((x,r)=>x+r.ralentiH,0),ralG=veh.ralenti!=null?ralH*veh.ralenti:0;
+    ralH=S.satLotes.filter(l=>l.det&&l.p&&l.placa===pl&&Date.parse(l.dia+'T00:00')>=s0).reduce((x,l)=>x+detRalSeg(l,0,86400)/3600,0),ralG=veh.ralenti!=null?ralH*veh.ralenti:0;
   const kmTot=kmOdo+kmSat,cons=kmTot*std+ralG,nivel=Math.max(0,Math.min(cap>0?+cap:Infinity,a.nivel+added-cons));
   const hasta=Math.max(Lr.t,...sat.map(x=>x.t0)),min=nivMin();
   const cands=[...S.preop.filter(r=>r.placa===pl&&r.conductor).map(r=>({t:dtP(r),c:r.conductor})),...S.viajes.filter(v=>v.placa===pl&&v.conductor).map(v=>({t:dtV(v),c:v.conductor})),...tqs.filter(t=>t.conductor).map(t=>({t:dtT(t),c:t.conductor}))].sort((x,y)=>x.t-y.t);
