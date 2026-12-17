@@ -464,8 +464,7 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
     <div style="margin-top:10px;padding:10px;border:1px solid #8884;border-radius:8px">
       <b>Sincronización automática con Mantenimiento → Uso Satrack</b>
       <p class="muted small" id="sm-est-uso" style="margin:6px 0"></p>
-      <div class="row"><button class="btn sec" type="button" id="sm-uso-all">Enviar a Mantenimiento los días ya cargados</button></div>
-      <p class="muted small" style="margin:6px 0 0">Cada vez que sube un detalle de recorrido, por cada día y vehículo se envía a Mantenimiento el <b>km del día</b> (odómetro final − inicial), las <b>horas de encendido</b>, velocidad promedio y máxima, y la hora del primer encendido y del último apagado. Con eso Mantenimiento controla cambios de aceite, llantas y demás componentes sin que cargue el informe allá. Usa el mismo vínculo del preoperacional (se hace una sola vez en esa pestaña); si el día ya existe en Mantenimiento se actualiza, no se duplica. Borrar un día aquí no lo borra allá.</p>
+      <p class="muted small" style="margin:6px 0 0">Cada vez que sube un detalle de recorrido, por cada día y vehículo se envía a Mantenimiento el <b>km del día</b> (odómetro final − inicial), las <b>horas de encendido</b>, velocidad promedio y máxima, y la hora del primer encendido y del último apagado. Con eso Mantenimiento controla cambios de aceite, llantas y demás componentes sin que cargue el informe allá. Es <b>totalmente automático</b>: al abrir el aplicativo (y cada minuto) revisa todos los días cargados y envía los que falten o hayan cambiado, sin pulsar nada. Usa el mismo vínculo del preoperacional (se hace una sola vez en esa pestaña); si el día ya existe en Mantenimiento se actualiza, no se duplica. Borrar un día aquí no lo borra allá.</p>
     </div>
     <div class="grid" style="margin-top:10px">
       <div><label>Vehículo</label><select id="det-placa"></select></div>
@@ -825,7 +824,7 @@ function detUsoRow(l){
  detSegs(l).forEach(g=>{const d=Math.max(0,g[2]-g[1]);if(g[0]==='M')m+=d;else if(g[0]==='R')r+=d;if(g[0]!=='A'){if(ini==null)ini=g[1];fin=g[2]}});
  const hms=x=>x==null?'':pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/60))+':'+pad(Math.floor(x%60));
  const km=Math.round((l.odoFin-l.odoIni)*10)/10;
- return{veh:l.placa,fecha:l.dia,km,horas:Math.round((m+r)/36)/100,vp:m>0?Math.round(km/(m/3600)*10)/10:'',vm:l.vm>0?Math.round(l.vm):'',enc:hms(ini),apa:hms(fin),cob:[l.ini,l.fin],archivo:l.archivo||''}}
+ return{veh:l.placa,fecha:l.dia,km,horas:Math.round((m+r)/36)/100,vp:m>0?Math.round(km/(m/3600)*10)/10:'',vm:l.vm>0?Math.round(l.vm):'',enc:hms(ini),apa:hms(fin),cob:[l.ini,l.fin],archivo:l.archivo||'',sig:[l.odoIni,l.odoFin,l.ini,l.fin,l.vm||0].join('|')}}
 function detGuardar(R,nombre){let nu=0,re=0,om=0;const gd=[];
  R.dias.forEach(x=>{const id='det|'+x.placa+'|'+x.fecha,i=S.satLotes.findIndex(l=>l.id===id),row={id,det:1,archivo:nombre,fecha:ahoraCO(),placa:x.placa,dia:x.fecha,p:x.p,n:x.n,ini:x.ini,fin:x.fin,odoIni:x.odoIni,odoFin:x.odoFin,vm:x.vm};
   if(i>=0){const o=S.satLotes[i];if((o.fin-o.ini)>(x.fin-x.ini)){om++;return}S.satLotes[i]=row;re++;gd.push(row)}else{S.satLotes.push(row);nu++;gd.push(row)}});
@@ -2791,6 +2790,20 @@ async function encolar(file){
  try{guardarCola(q)}catch(e){return pintar('El archivo es muy grande para la cola: divídalo por periodos')}
  pintar('');enviar()}
 
+/* Qué días del detalle ya quedaron en Mantenimiento (clave placa|día → firma del día) */
+const UK='igc_mant_uso_ok';
+const usoOk=()=>leer(UK,{});
+function usoMarcar(k,v){try{const m=usoOk();m[k]=v;localStorage.setItem(UK,JSON.stringify(m))}catch(e){}}
+/* Revisión automática: pone en cola todo día cargado que aún no esté (o haya cambiado) en Mantenimiento */
+function autoUso(){
+ try{
+  const m=usoOk(),q=cola(),hoy=new Date().toISOString().slice(0,10);let n=0;
+  (S.satLotes||[]).forEach(l=>{if(!l.det||!l.p)return;
+   const k=placaN(l.placa)+'|'+l.dia,sg=[l.odoIni,l.odoFin,l.ini,l.fin,l.vm||0].join('|');
+   if(m[k]===sg||m[k]===sg+'|fuera|'+hoy||q.uso[k])return;
+   const r=detUsoRow(l);if(r){q.uso[k]=r;n++}});
+  if(n){guardarCola(q);pintar('')}
+ }catch(e){console.warn('autoUso',e)}}
 /* Detalle de recorrido de Satrack → Mantenimiento (entidad Uso: km y horas por día y vehículo) */
 function encolarUso(lotes){
  const q=cola();let n=0;
@@ -2798,15 +2811,12 @@ function encolarUso(lotes){
  if(!n)return;
  try{guardarCola(q)}catch(e){return pintar('Cola de sincronización llena: envíe lo pendiente antes de cargar más días')}
  pintar('');enviar()}
-function reenviarUso(){
- const L=(S.satLotes||[]).filter(l=>l.det&&l.p);
- if(!L.length)return pintar('Aún no hay detalle de recorrido cargado');
- encolarUso(L);toast('Días del detalle de recorrido puestos en cola para Mantenimiento: '+L.length)}
 
 async function api(a,e,d){const l=leer(LK,null);
  const r=await cloud('api',{session:l.t,a,e,d:d||{}},SERVIDOR,90000);return r.data}
 
 async function enviar(){
+ autoUso();
  if(navigator.locks)return navigator.locks.request('igc_sync_mant',{ifAvailable:true},l=>l?enviarCola():null);
  return enviarCola()}
 async function enviarCola(){
@@ -2837,14 +2847,14 @@ async function enviarCola(){
   if(US.length){
    const Uso=await api('list','Uso'),IX=new Map(Uso.map(x=>[x.equipo+'|'+String(x.fecha).slice(0,10),x]));
    for(const k of US){const r=q.uso[k],v=JSON.stringify(r),eq=equipo(r.veh);
-    if(!eq){fuera.add(r.veh);quitar('uso',k,v);continue}
+    if(!eq){fuera.add(r.veh);usoMarcar(k,r.sig+'|fuera|'+new Date().toISOString().slice(0,10));quitar('uso',k,v);continue}
     const ex=IX.get(eq+'|'+r.fecha),fu='Satrack Detalle de recorrido '+(r.archivo||''),parcial=(r.cob[1]-r.cob[0])<20*3600;
     /* ya está igual en Mantenimiento: no se vuelve a enviar */
-    if(ex&&+ex.km_dia===r.km&&+ex.horas_dia===r.horas&&/Detalle de recorrido/.test(ex.fuente||'')){nuOk++;quitar('uso',k,v);continue}
+    if(ex&&+ex.km_dia===r.km&&+ex.horas_dia===r.horas&&/Detalle de recorrido/.test(ex.fuente||'')){nuOk++;usoMarcar(k,r.sig);quitar('uso',k,v);continue}
     /* reporte parcial del día y Mantenimiento ya tiene más km (informe diario completo): se conserva lo de Mantenimiento */
-    if(ex&&parcial&&(+ex.km_dia||0)>r.km+1){nuOm++;quitar('uso',k,v);continue}
+    if(ex&&parcial&&(+ex.km_dia||0)>r.km+1){nuOm++;usoMarcar(k,r.sig);quitar('uso',k,v);continue}
     await api('save','Uso',{...(ex?{id:ex.id}:{}),fecha:r.fecha,equipo:eq,km_dia:r.km,horas_dia:r.horas,vel_prom:r.vp!==''?r.vp:(ex&&ex.vel_prom||''),vel_max:r.vm!==''?r.vm:(ex&&ex.vel_max||''),primer_encendido:r.enc,ultimo_apagado:r.apa,ubicacion_inicio:ex&&ex.ubicacion_inicio||'',ubicacion_fin:ex&&ex.ubicacion_fin||'',fuente:fu});
-    quitar('uso',k,v);nu++;pintar('Enviando uso Satrack… '+nu+' de '+US.length)}}
+    usoMarcar(k,r.sig);quitar('uso',k,v);nu++;pintar('Enviando uso Satrack… '+nu+' de '+US.length)}}
   const partes=[];if(ni)partes.push(ni+' inspección(es)');if(np)partes.push(np+' lectura(s) de odómetro');if(nu)partes.push(nu+' día(s) de uso Satrack (km y horas)');
   const m=(partes.length?'Enviado a Mantenimiento: '+partes.join(', '):'Mantenimiento ya estaba al día')+(nuOk?' · '+nuOk+' día(s) de uso ya estaban iguales':'')+(nuOm?' · '+nuOm+' día(s) omitidos porque Mantenimiento ya tiene un informe diario más completo':'')+(fuera.size?' · No están en la flota: '+[...fuera].join(', '):'');
   pintar(m);toast(m)
@@ -2864,10 +2874,10 @@ async function vincular(){
  }catch(e){pintar('No se pudo vincular: '+(e&&e.message||e))}}
 
 function iniciar(){
- $('#sm-ok').onclick=vincular;if($('#sm-uso-all'))$('#sm-uso-all').onclick=reenviarUso;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});
+ $('#sm-ok').onclick=vincular;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});
  $('#sm-off').onclick=()=>{localStorage.removeItem(LK);pintar('')};
  window.addEventListener('online',enviar);document.addEventListener('visibilitychange',()=>{if(!document.hidden)enviar()});setInterval(enviar,60000);pintar();enviar()}
-return{encolar,encolarUso,reenviarUso,iniciar}})();
+return{encolar,encolarUso,iniciar}})();
 
 async function impPre(file){SyncMant.encolar(file);let rows;try{rows=await leerTabla(file)}catch(e){return toast('No se pudo leer el archivo')}
  const hi=rows.findIndex(r=>r.map(norm).some(x=>/^(placa|vehiculo)\b/.test(x)));if(hi<0)return toast('No se encontró la columna Vehículo / Placa');
