@@ -461,6 +461,12 @@ details.man{margin-top:12px}details.man summary{cursor:pointer;color:var(--brand
     <h2>Detalle de recorrido por hora (Satrack): validar tanqueos y consumo real</h2>
     <p class="muted small" style="margin-top:0">Suba el reporte <b>«Detalle de recorrido»</b> de Satrack (Excel con una fila por evento: fecha y hora GPS, estado, odómetro). Como el odómetro es acumulado, el aplicativo calcula los <b>km exactos entre la hora de un tanqueo y la del siguiente</b> y reemplaza, en esos períodos, el cálculo por informe diario (que repartía el día completo por su punto medio). También le dice, por cada tanqueo, <b>cuántos km y cuántos viajes hizo el vehículo después de tanquear ese mismo día</b>. Para un período basta el reporte del día de cada uno de los dos tanqueos; cada día/vehículo se guarda una sola vez (si vuelve a subirlo se actualiza). Las horas de los tanqueos deben estar en hora de Colombia, igual que Satrack.</p>
     <div class="row"><button class="btn" type="button" id="det-btn">Subir detalle de recorrido (Excel)</button><input type="file" id="det-file" accept=".xlsx,.xls,.csv,.txt" multiple hidden></div>
+    <div style="margin-top:10px;padding:10px;border:1px solid #8884;border-radius:8px">
+      <b>Sincronización automática con Mantenimiento → Uso Satrack</b>
+      <p class="muted small" id="sm-est-uso" style="margin:6px 0"></p>
+      <div class="row"><button class="btn sec" type="button" id="sm-uso-all">Enviar a Mantenimiento los días ya cargados</button></div>
+      <p class="muted small" style="margin:6px 0 0">Cada vez que sube un detalle de recorrido, por cada día y vehículo se envía a Mantenimiento el <b>km del día</b> (odómetro final − inicial), las <b>horas de encendido</b>, velocidad promedio y máxima, y la hora del primer encendido y del último apagado. Con eso Mantenimiento controla cambios de aceite, llantas y demás componentes sin que cargue el informe allá. Usa el mismo vínculo del preoperacional (se hace una sola vez en esa pestaña); si el día ya existe en Mantenimiento se actualiza, no se duplica. Borrar un día aquí no lo borra allá.</p>
+    </div>
     <div class="grid" style="margin-top:10px">
       <div><label>Vehículo</label><select id="det-placa"></select></div>
       <div><label>Mes</label><select id="det-mes"></select></div>
@@ -784,7 +790,7 @@ function detParse(rows,normf){
   for(let i=1;i<seg.length-1;i++)if(seg[i][0]!=='M'&&seg[i-1][0]==='M'&&seg[i+1][0]==='M'&&seg[i+1][1]-seg[i][1]<180)seg[i][0]='M';
   const p=[];seg.forEach(g=>{const u=p[p.length-1];if(!u||u[0]!==g[0])p.push([g[0],g[1],g[3]])});
   const a=L[L.length-1];p.push(['E',a.s,a.o]);
-  out.push({placa,fecha,p,n:L.length,ini:L[0].s,fin:a.s,odoIni:L[0].o,odoFin:a.o,desc:E.length-L.length})});
+  out.push({placa,fecha,p,n:L.length,ini:L[0].s,fin:a.s,odoIni:L[0].o,odoFin:a.o,vm:L.reduce((z,x)=>Math.max(z,x.v||0),0),desc:E.length-L.length})});
  return{dias:out,eventos:ev,omitidas:mal}}
 const _dc=new WeakMap();
 /* tramos [clase,inicio,fin,odo ini,odo fin]; cada tramo termina donde empieza el siguiente */
@@ -812,10 +818,20 @@ const detHM=x=>x==null?'—':pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/6
 /* odómetro Satrack a la hora de un tanqueo (null si no hay reporte de ese día o la hora queda a más de 30 min de lo cubierto) */
 function odoDet(placa,r){const d=detDia(placa,r.fecha);if(!d)return null;const x=detOdoEn(d,detSec(r.hora||'00:00')||0);return x&&x.fuera<=1800?x.o:null}
 function detLeerWb(wb){for(const n of wb.SheetNames){const R=detParse(XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:''}),norm);if(R)return R}return null}
-function detGuardar(R,nombre){let nu=0,re=0,om=0;
- R.dias.forEach(x=>{const id='det|'+x.placa+'|'+x.fecha,i=S.satLotes.findIndex(l=>l.id===id),row={id,det:1,archivo:nombre,fecha:ahoraCO(),placa:x.placa,dia:x.fecha,p:x.p,n:x.n,ini:x.ini,fin:x.fin,odoIni:x.odoIni,odoFin:x.odoFin};
-  if(i>=0){const o=S.satLotes[i];if((o.fin-o.ini)>(x.fin-x.ini)){om++;return}S.satLotes[i]=row;re++}else{S.satLotes.push(row);nu++}});
+/* Un día del detalle de recorrido → registro de «Uso Satrack» de Mantenimiento (km_dia, horas_dia, vel_prom, vel_max, primer_encendido, ultimo_apagado) */
+function detUsoRow(l){
+ if(!l||!l.det||!l.p||l.p.length<2||!(l.odoFin>=l.odoIni))return null;
+ let m=0,r=0,ini=null,fin=null;
+ detSegs(l).forEach(g=>{const d=Math.max(0,g[2]-g[1]);if(g[0]==='M')m+=d;else if(g[0]==='R')r+=d;if(g[0]!=='A'){if(ini==null)ini=g[1];fin=g[2]}});
+ const hms=x=>x==null?'':pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/60))+':'+pad(Math.floor(x%60));
+ const km=Math.round((l.odoFin-l.odoIni)*10)/10;
+ return{veh:l.placa,fecha:l.dia,km,horas:Math.round((m+r)/36)/100,vp:m>0?Math.round(km/(m/3600)*10)/10:'',vm:l.vm>0?Math.round(l.vm):'',enc:hms(ini),apa:hms(fin),cob:[l.ini,l.fin],archivo:l.archivo||''}}
+function detGuardar(R,nombre){let nu=0,re=0,om=0;const gd=[];
+ R.dias.forEach(x=>{const id='det|'+x.placa+'|'+x.fecha,i=S.satLotes.findIndex(l=>l.id===id),row={id,det:1,archivo:nombre,fecha:ahoraCO(),placa:x.placa,dia:x.fecha,p:x.p,n:x.n,ini:x.ini,fin:x.fin,odoIni:x.odoIni,odoFin:x.odoFin,vm:x.vm};
+  if(i>=0){const o=S.satLotes[i];if((o.fin-o.ini)>(x.fin-x.ini)){om++;return}S.satLotes[i]=row;re++;gd.push(row)}else{S.satLotes.push(row);nu++;gd.push(row)}});
  detVer++;save();renderAll();
+ /* Sincronización automática con Mantenimiento → Uso Satrack (mismo vínculo y cola que el preoperacional) */
+ try{SyncMant.encolarUso(gd)}catch(e){console.warn('SyncMant uso',e)}
  toast('Detalle de recorrido: '+nu+' día(s) nuevo(s)'+(re?', '+re+' actualizado(s)':'')+(om?', '+om+' omitido(s) por ya tener un reporte más completo':'')+' · '+fmt(R.eventos)+' eventos leídos')}
 function detImportar(files){if(typeof XLSX==='undefined')return toast('Leer Excel requiere conexión a internet (librería XLSX)');
  [...files].forEach(f=>{const rd=new FileReader(),ext=f.name.split('.').pop().toLowerCase();
@@ -2753,13 +2769,14 @@ async function parseInsp(file){
    return out}}
  throw new Error('No encontré columnas de vehículo, fecha y kilometraje en el reporte de inspección')}
 const leer=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
-const cola=()=>leer(QK,{pre:{},insp:{}});
+const cola=()=>{const q=leer(QK,{});q.pre=q.pre||{};q.insp=q.insp||{};q.uso=q.uso||{};return q};
 const guardarCola=q=>localStorage.setItem(QK,JSON.stringify(q));
 const placaN=s=>String(s||'').toUpperCase().replace(/[\s-]/g,'');
 let ocupado=false,aviso='',otra=false;
 
-function pintar(t){if(t!==undefined)aviso=t;const e=$('#sm-est');if(!e)return;const l=leer(LK,null),q=cola(),n=Object.keys(q.pre).length+Object.keys(q.insp).length;
+function pintar(t){if(t!==undefined)aviso=t;const e=$('#sm-est');if(!e)return;const l=leer(LK,null),q=cola(),n=Object.keys(q.pre).length+Object.keys(q.insp).length+Object.keys(q.uso).length;
  e.textContent=(l?'Vinculado como '+l.nombre:'Sin vincular: ingrese una sola vez su usuario y contraseña de Mantenimiento')+(n?' · '+n+' registro(s) por enviar (automático: deje la página abierta)':'')+(aviso?' · '+aviso:'');
+ {const e2=$('#sm-est-uso');if(e2)e2.textContent=l?e.textContent:'Sin vincular: vincule Mantenimiento una sola vez en la pestaña Preoperacional (es el mismo vínculo)'+(n?' · '+n+' registro(s) por enviar':'')+(aviso?' · '+aviso:'')}
  $('#sm-form').hidden=!!l;$('#sm-off').hidden=!l}
 
 async function encolar(file){
@@ -2774,6 +2791,18 @@ async function encolar(file){
  try{guardarCola(q)}catch(e){return pintar('El archivo es muy grande para la cola: divídalo por periodos')}
  pintar('');enviar()}
 
+/* Detalle de recorrido de Satrack → Mantenimiento (entidad Uso: km y horas por día y vehículo) */
+function encolarUso(lotes){
+ const q=cola();let n=0;
+ (lotes||[]).forEach(l=>{const r=detUsoRow(l);if(!r)return;q.uso[placaN(r.veh)+'|'+r.fecha]=r;n++});
+ if(!n)return;
+ try{guardarCola(q)}catch(e){return pintar('Cola de sincronización llena: envíe lo pendiente antes de cargar más días')}
+ pintar('');enviar()}
+function reenviarUso(){
+ const L=(S.satLotes||[]).filter(l=>l.det&&l.p);
+ if(!L.length)return pintar('Aún no hay detalle de recorrido cargado');
+ encolarUso(L);toast('Días del detalle de recorrido puestos en cola para Mantenimiento: '+L.length)}
+
 async function api(a,e,d){const l=leer(LK,null);
  const r=await cloud('api',{session:l.t,a,e,d:d||{}},SERVIDOR,90000);return r.data}
 
@@ -2783,8 +2812,8 @@ async function enviar(){
 async function enviarCola(){
  if(ocupado){otra=true;return}
  const l=leer(LK,null);let q=cola();
- if(!l||!(Object.keys(q.pre).length+Object.keys(q.insp).length))return pintar();
- ocupado=true;const fuera=new Set();let np=0,ni=0;
+ if(!l||!(Object.keys(q.pre).length+Object.keys(q.insp).length+Object.keys(q.uso).length))return pintar();
+ ocupado=true;const fuera=new Set();let np=0,ni=0,nu=0,nuOk=0,nuOm=0;
  try{
   pintar('Conectando con Mantenimiento…');
   const flota=[...await api('list','Tractocamiones'),...await api('list','Traileres')];
@@ -2804,7 +2833,20 @@ async function enviarCola(){
    const trailer=!(await esTracto(eq));
    await api('save','Inspecciones',{...(ex?{id:ex.id}:{}),fecha:r.fecha,tipo:trailer?'Trailer':'Tractocamion',equipo:eq,conductor:r.cond,km:r.km==null?'':r.km,resultado:r.nc.length?'No conforme':'Conforme',detalle:inspBuild({o:'C',...r}),accion:ex?(ex.accion||''):''});
    quitar('insp',k,v);ni++;pintar('Enviando inspecciones… '+ni)}
-  const m='Enviado a Mantenimiento: '+ni+' inspección(es) y '+np+' lectura(s) de odómetro'+(fuera.size?' · No están en la flota: '+[...fuera].join(', '):'');
+  const US=Object.keys(q.uso);
+  if(US.length){
+   const Uso=await api('list','Uso'),IX=new Map(Uso.map(x=>[x.equipo+'|'+String(x.fecha).slice(0,10),x]));
+   for(const k of US){const r=q.uso[k],v=JSON.stringify(r),eq=equipo(r.veh);
+    if(!eq){fuera.add(r.veh);quitar('uso',k,v);continue}
+    const ex=IX.get(eq+'|'+r.fecha),fu='Satrack Detalle de recorrido '+(r.archivo||''),parcial=(r.cob[1]-r.cob[0])<20*3600;
+    /* ya está igual en Mantenimiento: no se vuelve a enviar */
+    if(ex&&+ex.km_dia===r.km&&+ex.horas_dia===r.horas&&/Detalle de recorrido/.test(ex.fuente||'')){nuOk++;quitar('uso',k,v);continue}
+    /* reporte parcial del día y Mantenimiento ya tiene más km (informe diario completo): se conserva lo de Mantenimiento */
+    if(ex&&parcial&&(+ex.km_dia||0)>r.km+1){nuOm++;quitar('uso',k,v);continue}
+    await api('save','Uso',{...(ex?{id:ex.id}:{}),fecha:r.fecha,equipo:eq,km_dia:r.km,horas_dia:r.horas,vel_prom:r.vp!==''?r.vp:(ex&&ex.vel_prom||''),vel_max:r.vm!==''?r.vm:(ex&&ex.vel_max||''),primer_encendido:r.enc,ultimo_apagado:r.apa,ubicacion_inicio:ex&&ex.ubicacion_inicio||'',ubicacion_fin:ex&&ex.ubicacion_fin||'',fuente:fu});
+    quitar('uso',k,v);nu++;pintar('Enviando uso Satrack… '+nu+' de '+US.length)}}
+  const partes=[];if(ni)partes.push(ni+' inspección(es)');if(np)partes.push(np+' lectura(s) de odómetro');if(nu)partes.push(nu+' día(s) de uso Satrack (km y horas)');
+  const m=(partes.length?'Enviado a Mantenimiento: '+partes.join(', '):'Mantenimiento ya estaba al día')+(nuOk?' · '+nuOk+' día(s) de uso ya estaban iguales':'')+(nuOm?' · '+nuOm+' día(s) omitidos porque Mantenimiento ya tiene un informe diario más completo':'')+(fuera.size?' · No están en la flota: '+[...fuera].join(', '):'');
   pintar(m);toast(m)
  }catch(e){const m=e&&e.message||String(e);
   if(/^Sesi[oó]n/i.test(m))localStorage.removeItem(LK);
@@ -2822,10 +2864,10 @@ async function vincular(){
  }catch(e){pintar('No se pudo vincular: '+(e&&e.message||e))}}
 
 function iniciar(){
- $('#sm-ok').onclick=vincular;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});
+ $('#sm-ok').onclick=vincular;if($('#sm-uso-all'))$('#sm-uso-all').onclick=reenviarUso;['#sm-u','#sm-p'].forEach(s=>$(s).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();vincular()}});
  $('#sm-off').onclick=()=>{localStorage.removeItem(LK);pintar('')};
  window.addEventListener('online',enviar);document.addEventListener('visibilitychange',()=>{if(!document.hidden)enviar()});setInterval(enviar,60000);pintar();enviar()}
-return{encolar,iniciar}})();
+return{encolar,encolarUso,reenviarUso,iniciar}})();
 
 async function impPre(file){SyncMant.encolar(file);let rows;try{rows=await leerTabla(file)}catch(e){return toast('No se pudo leer el archivo')}
  const hi=rows.findIndex(r=>r.map(norm).some(x=>/^(placa|vehiculo)\b/.test(x)));if(hi<0)return toast('No se encontró la columna Vehículo / Placa');
